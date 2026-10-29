@@ -1164,6 +1164,91 @@ test('a burst the ENE refuses falls back to the six writes in the driver (logged
   }
 });
 
+test('an ENE that resets after a failed burst (2026-10-29 log): the re-opened ENE gets the six writes, not another burst; re-ticking re-arms it', async () => {
+  const { log, lines } = captureLogger('backend');
+  const r = await rig({ log, service: { eneFrameBurst: true } });
+  try {
+    const mock = r.mock!;
+    const usb = r.t.bundle.usb;
+    // The burst fails with a transfer error and the controller drops off the bus right after it.
+    const accept = mock.controlOut.bind(mock);
+    let resets = true;
+    mock.controlOut = (setup, data) => {
+      if (resets && data.length > 64) {
+        usb.detach(r.eneInfo!);
+        throw new Error('LIBUSB_TRANSFER_ERROR');
+      }
+      accept(setup, data);
+    };
+    r.capture.frame(rgbaFrame(() => [1, 1, 1], 1));
+    r.timers.advance(100);
+    await flush();
+    r.capture.frame(rgbaFrame(() => [2, 2, 2], 2));
+    r.timers.advance(100);
+    await flush();
+    assert.equal(r.service.ene?.lost, true);
+    assert.equal(r.service.ene?.lostAfterBurstFailure, true);
+    assert.ok(lines.some((l) => l.level === 'warn' && l.text.includes('reset after a failed frame burst')), lines.map((l) => l.text).join('\n'));
+    assert.deepEqual(r.service.eneFrameBurst, { setting: true, forcedByEnv: false, enabled: false }, 'the setting stays, the burst is off');
+
+    // It comes back at a new address: opened without the burst.
+    const info = usb.attach(mock.spec({ busNumber: 3, portNumbers: [2, 1], deviceAddress: 15 }));
+    r.display.setEneDevice(info);
+    r.timers.advance(ENE_LOST_GRACE_MS);
+    await r.service.settled();
+    await flush();
+    assert.equal(r.service.ene?.lost, false);
+    assert.equal(r.service.ene!.frameBurst, false);
+    let count = mock.frameWriteCount;
+    r.capture.frame(rgbaFrame(() => [3, 4, 5], 3));
+    r.timers.advance(100);
+    await flush();
+    assert.equal(mock.frameWriteCount - count, 6, 'the six paced writes');
+    assert.deepEqual(lastLed(r), [3, 4, 5]);
+    assert.equal(r.service.ene!.lost, false, 'no second reset');
+
+    // The user unticks and ticks it again: tried again.
+    resets = false;
+    r.service.setEneFrameBurst(false);
+    r.service.setEneFrameBurst(true);
+    assert.equal(r.service.ene!.frameBurst, true);
+    count = mock.frameWriteCount;
+    r.capture.frame(rgbaFrame(() => [6, 7, 8], 4));
+    r.timers.advance(100);
+    await flush();
+    assert.equal(mock.frameWriteCount - count, 1);
+    assert.deepEqual(lastLed(r), [6, 7, 8]);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test('an ENE unplugged while its bursts succeed is not counted as a burst reset: the re-opened ENE keeps the burst', async () => {
+  const r = await rig({ service: { eneFrameBurst: true } });
+  try {
+    const usb = r.t.bundle.usb;
+    r.capture.frame(rgbaFrame(() => [1, 1, 1], 1));
+    r.timers.advance(100);
+    await flush();
+    usb.detach(r.eneInfo!);
+    r.capture.frame(rgbaFrame(() => [2, 2, 2], 2));
+    r.timers.advance(100);
+    await flush();
+    assert.equal(r.service.ene?.lost, true);
+    assert.equal(r.service.ene?.lostAfterBurstFailure, false);
+    const info = usb.attach(r.mock!.spec({ busNumber: 3, portNumbers: [2, 1], deviceAddress: 16 }));
+    r.display.setEneDevice(info);
+    r.timers.advance(ENE_LOST_GRACE_MS);
+    await r.service.settled();
+    await flush();
+    assert.equal(r.service.ene?.lost, false);
+    assert.equal(r.service.ene!.frameBurst, true);
+    assert.deepEqual(r.service.eneFrameBurst, { setting: true, forcedByEnv: false, enabled: true });
+  } finally {
+    await r.cleanup();
+  }
+});
+
 test('setRemoteEffect (--ambiglow, main/ambiglow-remote.ts): Effect_Change/Effect_Enable as the page does them, the renderer told once per change', async () => {
   const r = await rig();
   try {

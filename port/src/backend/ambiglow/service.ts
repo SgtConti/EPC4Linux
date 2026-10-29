@@ -220,6 +220,11 @@ export class AmbiglowServiceImpl implements AmbiglowService {
   #frameBurstSetting: boolean;
   /** EVNIA_ENE_FRAME_BURST=1: the frame burst is on whatever the setting. */
   readonly #frameBurstForced: boolean;
+  /**
+   * An ENE reset on a failed burst (EneDevice.lostAfterBurstFailure): the burst stays off for this run, whatever the
+   * setting or the environment, so that the re-opened ENE is not reset again. Ticking the setting on again clears it.
+   */
+  #frameBurstTripped = false;
   readonly #timers: EffectTimers;
   readonly #clock: DdcClock;
   readonly #lifecycle = new Mutex();
@@ -386,7 +391,8 @@ export class AmbiglowServiceImpl implements AmbiglowService {
    * control transfer instead of six paced writes (impl-usb-ene §2.2). It applies from the next frame of the ENE in
    * use (EneDevice.setFrameBurst) and to every ENE opened later; the capture and the effect are not touched. A change
    * is logged once; the same value again is a no-op. EVNIA_ENE_FRAME_BURST=1 keeps the burst on whatever the setting.
-   * A burst the ENE refuses falls back to the six writes in the driver (logged there); the setting stays.
+   * A burst the ENE refuses falls back to the six writes in the driver (logged there); the setting stays. An ENE that
+   * reset on a failed burst switches the burst off for the run (#handleLost); ticking the setting on again re-arms it.
    */
   setEneFrameBurst(enabled: boolean): void {
     if (typeof enabled !== 'boolean') {
@@ -395,6 +401,7 @@ export class AmbiglowServiceImpl implements AmbiglowService {
     }
     if (enabled === this.#frameBurstSetting) return;
     this.#frameBurstSetting = enabled;
+    if (enabled) this.#frameBurstTripped = false;
     const on = this.#frameBurstOn();
     this.#log.info(
       this.#frameBurstForced
@@ -929,6 +936,13 @@ export class AmbiglowServiceImpl implements AmbiglowService {
   /** EneDeviceOptions.onLost: the handle died; re-check after the USB-change window (the ENE may come back). */
   #handleLost(device: EneDevice): void {
     if (device !== this.#ene || !this.#started) return;
+    if (device.lostAfterBurstFailure && !this.#frameBurstTripped) {
+      this.#frameBurstTripped = true;
+      this.#log.warn(
+        `ENE ${device.info.id} reset after a failed frame burst; the burst stays off until "${ENE_FRAME_BURST_SETTING}" is ticked again ` +
+          `(or the app restarts${this.#frameBurstForced ? `, with ${ENE_FRAME_BURST_ENV}=1 still set` : ''}): Follow video frames use the six paced writes`,
+      );
+    }
     this.#lostEpoch++;
     this.#markAway();
     if (this.#lostTimer === null) {
@@ -995,9 +1009,9 @@ export class AmbiglowServiceImpl implements AmbiglowService {
     this.#awayTimer = null;
   }
 
-  /** Single-transfer frames: the environment override or the setting. */
+  /** Single-transfer frames: the environment override or the setting, unless an ENE reset on a burst this run. */
   #frameBurstOn(): boolean {
-    return this.#frameBurstForced || this.#frameBurstSetting;
+    return !this.#frameBurstTripped && (this.#frameBurstForced || this.#frameBurstSetting);
   }
 
   /** The open ENE of `display`, if usable. */

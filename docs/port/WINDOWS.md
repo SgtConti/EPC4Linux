@@ -41,7 +41,7 @@ From the repository root (`REPO_DIR` as in BUILDING.md section 4):
 ```sh
 docker run --rm -v "$REPO_DIR:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:win'
-# -> port/dist/evnia-precision-center-offline-1.13.0-win.8-setup.exe   (about 125 MB)
+# -> port/dist/evnia-precision-center-offline-1.13.0-win.9-setup.exe   (about 125 MB)
 ```
 
 - This step needs the network **once**, so it has no `--network none`. It downloads two things, both checked before use:

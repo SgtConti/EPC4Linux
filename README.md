@@ -30,10 +30,10 @@ This repository holds an unofficial, **offline, monitor-only Linux port** of the
 Quick start:
 
 1. Build the package as described in [BUILDING.md](BUILDING.md). You need Docker and the vendor's Windows installer `evnia Setup 1.13.0.exe`, which you download yourself from Philips.
-2. Install it with `sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.8_amd64.deb`.
+2. Install it with `sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.9_amd64.deb`.
 3. Read the [user guide](docs/port/USER-GUIDE.md).
 
-For Windows, build `port/dist/evnia-precision-center-offline-1.13.0-win.8-setup.exe` with `npm run dist:win` instead ([BUILDING.md section 12](BUILDING.md#12-the-windows-installer)) and run it on the Windows computer.
+For Windows, build `port/dist/evnia-precision-center-offline-1.13.0-win.9-setup.exe` with `npm run dist:win` instead ([BUILDING.md section 12](BUILDING.md#12-the-windows-installer)) and run it on the Windows computer.
 
 ## Legal notice
 

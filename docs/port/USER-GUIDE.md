@@ -60,7 +60,7 @@ The app reaches the monitor in two ways. It prefers the first one.
 Download or build the package (see [Building from source](#building-from-source)), then install it with `apt`, which also installs the libraries it needs:
 
 ```sh
-sudo apt install ./evnia-precision-center_1.13.0-linux.8_amd64.deb
+sudo apt install ./evnia-precision-center_1.13.0-linux.9_amd64.deb
 ```
 
 - Keep the `./`. Without it, apt looks for a package of that name in the archive.
@@ -224,7 +224,7 @@ With the USB Ambiglow controller, Follow video converts the screen colours for t
 Below the Speed slider, Follow video has a checkbox **Fast LED upload (experimental)**, off by default (the Windows app has none). The Ambiglow controller normally takes each LED update as six small USB writes of about 65 ms in total, as in the Windows app, which limits Speed High to about 15 updates per second. With the checkbox ticked, each update is **one USB transfer** of about 11 ms, which lets High reach its 25 updates per second.
 
 - It is **untested on a real monitor**: it relies on how the controller stores the colours, which is not confirmed. If the LEDs show wrong colours, flicker or freeze, **untick it**. The change applies from the next update, while Follow video keeps running.
-- If the controller refuses the single transfer, the app goes back to the six writes by itself after three failures in a row, and says so in the backend log (see [Follow video lags behind the picture](#follow-video-lags-behind-the-picture)). The checkbox stays ticked; untick and tick it again to try once more.
+- If the controller refuses the single transfer, the app goes back to the six writes by itself after three failures in a row, and says so in the backend log (see [Follow video lags behind the picture](#follow-video-lags-behind-the-picture)). The checkbox stays ticked; untick and tick it again to try once more. If the controller drops off USB right after a failed single transfer (it reset), the app stops using it until you untick and tick the checkbox or restart the app, so that a reset cannot repeat every few seconds.
 - The choice is kept for the next start, in `~/.config/evnia/config.json` as `"linuxExperimental": {"eneFrameBurst": true}`. It applies to every profile. The Windows app ignores that entry.
 - The checkbox appears only with the USB Ambiglow controller and with Follow video selected, and it is greyed out while the effect is switched off.
 - If the app was started with `EVNIA_ENE_FRAME_BURST=1` in its environment (the older way to switch it on), the checkbox shows ticked and greyed out, with a note: the environment variable wins for that run. Start the app without it to decide with the checkbox again.
@@ -492,7 +492,7 @@ The same applies to other DDC/CI tools and GNOME brightness extensions based on 
 **Experimental: one USB transfer per LED update.** At High the controller is the limit: each LED update is six small USB writes of about 65 ms in total, as in the Windows app. Tick **Fast LED upload (experimental)** below the Speed slider to send each update as one transfer instead, which could allow the full 25 updates per second (see [Fast LED upload](#fast-led-upload-experimental)). It is **untested on a real monitor**. What the logs show:
 
 - the backend log: `"Fast LED upload (experimental)" on: Follow video frames go to the ENE as one control transfer at 0xE300 from the next frame` when you tick it, and `Experimental ENE frame burst on ("Fast LED upload (experimental)")` near its start when it was ticked at the last run;
-- if the controller refuses the single transfer, the warning `the experimental frame burst ("Fast LED upload (experimental)" / EVNIA_ENE_FRAME_BURST=1) failed`, and after three failures in a row `frame burst failed 3 times in a row; switched off`: the app then uses the six writes again by itself, until you untick and tick the checkbox.
+- if the controller refuses the single transfer, the warning `the experimental frame burst ("Fast LED upload (experimental)" / EVNIA_ENE_FRAME_BURST=1) failed`, and after three failures in a row `frame burst failed 3 times in a row; switched off`: the app then uses the six writes again by itself, until you untick and tick the checkbox. `reset after a failed frame burst; the burst stays off` means the controller dropped off USB after a failed single transfer; leave the checkbox unticked if this repeats.
 
 If the LEDs show wrong colours, flicker or freeze, untick the checkbox. **If you cannot reach it** (the app does not show its window, say), quit the app and turn it off in the file:
 
@@ -613,7 +613,7 @@ docker run --rm --network none -v "$PWD:/repo" -v "$HOME/Downloads:/installer:ro
   node scripts/extract-installer.mjs --installer "/installer/evnia Setup 1.13.0.exe"
 docker run --rm --network none -v "$PWD:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:deb'
-# → port/dist/evnia-precision-center_1.13.0-linux.8_amd64.deb
+# → port/dist/evnia-precision-center_1.13.0-linux.9_amd64.deb
 ```
 
 These commands are for Linux and WSL2. Git Bash on Windows needs `export MSYS_NO_PATHCONV=1` and Windows paths for the volumes: `-v "$(pwd -W):/repo"` and `-v "$(cygpath -w "$HOME/Downloads"):/installer:ro"`. An installed 1.13.0 folder copied from Windows works instead of the installer. [BUILDING.md](../../BUILDING.md) explains both.

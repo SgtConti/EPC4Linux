@@ -196,6 +196,8 @@ export class EneDevice {
   #burstFallbackLogged = false;
   #burstFailures = 0;
   #burstFailureWarned = false;
+  /** See lostAfterBurstFailure. */
+  #lostAfterBurstFailure = false;
   readonly #mutex = new Mutex();
   #pending = 0;
   #closed = false;
@@ -319,6 +321,17 @@ export class EneDevice {
    */
   get lost(): boolean {
     return this.#lost;
+  }
+
+  /**
+   * The device went away while the frame burst was in use and its last burst had failed (no burst succeeded since):
+   * the controller reset on the burst rather than being unplugged. Seen on a 34M2C8600 after a monitor wake
+   * (2026-10-29): a burst fails with a transfer error, the ENE drops off the bus ~100 ms later, re-enumerates, and
+   * the next burst does it again, until the monitor's scaler went down with it. A fresh EneDevice starts with a
+   * fresh failure count, so the owner has to remember this across re-opens (AmbiglowService #handleLost).
+   */
+  get lostAfterBurstFailure(): boolean {
+    return this.#lostAfterBurstFailure;
   }
 
   /**
@@ -515,6 +528,7 @@ export class EneDevice {
     if (this.#lost) return;
     this.#lost = true;
     this.#hostControl = false;
+    this.#lostAfterBurstFailure = this.frameBurst && this.#burstFailures > 0;
     this.#log.info(`ENE ${this.info.id} is gone: ${cause.message}`);
     try {
       this.#onLost?.(this);

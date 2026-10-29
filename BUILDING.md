@@ -141,7 +141,7 @@ docker run --rm --network none -v "$REPO_DIR:/repo" -v "$INSTALLER_DIR:/installe
 # 4. Import and patch the vendor UI, build the app, package it (no network)
 docker run --rm --network none -v "$REPO_DIR:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:deb'
-# -> port/dist/evnia-precision-center_1.13.0-linux.8_amd64.deb
+# -> port/dist/evnia-precision-center_1.13.0-linux.9_amd64.deb
 ```
 
 An `evnia-port-dev` image built from an older checkout may lack tools that the current `Dockerfile.dev` installs, for example 7-Zip. Run step 1 again after every pull that changes `port/docker/Dockerfile.dev`. Docker reuses what did not change.
@@ -194,7 +194,7 @@ Expected results:
 On the Debian or Ubuntu machine the monitor is connected to:
 
 ```sh
-sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.8_amd64.deb
+sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.9_amd64.deb
 ```
 
 Keep the `./`: without it, apt looks for a package of that name in the archive. apt also installs the libraries the package depends on.
@@ -341,7 +341,7 @@ The same build also packages the app for Windows: `npm run dist:win` writes `por
 # after steps 1-3 of section 4 (rebuild the image once: it has NSIS since dist:win was added)
 docker run --rm -v "$REPO_DIR:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:win'
-# -> port/dist/evnia-precision-center-offline-1.13.0-win.8-setup.exe
+# -> port/dist/evnia-precision-center-offline-1.13.0-win.9-setup.exe
 ```
 
 - It needs the network once: Electron's Windows build (checked against the SHA-256 in `node_modules/electron/checksums.json`) and koffi's Windows binary (checked against `package-lock.json`). Both are cached in `port/node_modules/.cache/evnia-win32/`.
