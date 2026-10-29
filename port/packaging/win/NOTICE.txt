@@ -1,0 +1,31 @@
+Evnia Precision Center Offline - unofficial Windows build of the offline port
+
+* Unofficial. This is an independent project, not affiliated with, authorised,
+  endorsed or supported by Philips, Top Victory Investments Ltd. (TPV/MMD) or
+  Zeasn. "Philips", "Evnia" and "Ambiglow" are trademarks of their respective
+  owners and are used only to describe compatibility.
+
+* Personal use only. This installer was built from your own lawfully obtained
+  copy of Evnia Precision Center 1.13.0: it contains the vendor's user
+  interface and data files, patched to work offline. Keep it for your own use
+  on your own computers; do not redistribute it.
+
+* Offline. The app makes no network connection. The one exception is opt-in:
+  Follow Video can send its colours to a Hubitat hub or Home Assistant on your
+  local network (off by default).
+
+* Monitor features only: picture modes, game settings, input, audio, system
+  settings, profiles and Ambiglow lighting of a Philips Evnia monitor. No
+  accounts, no firmware updates, no peripherals.
+
+* The monitor's USB upstream cable must be connected to this computer: the
+  Windows build talks to the monitor over its USB-DDC bridge only. Quit the
+  vendor's Evnia Precision Center first (tray icon, Exit); only one program
+  can use the monitor's USB functions at a time.
+
+* No warranty. Provided "as is". Changing monitor settings over DDC/CI and USB
+  is at your own risk; "Reset profile" and "Factory reset" also reset the
+  monitor itself.
+
+The port's own code is licensed under the MIT License. That licence does not
+extend to the vendor's software or to material extracted from it.

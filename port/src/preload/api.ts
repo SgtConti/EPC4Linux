@@ -10,7 +10,8 @@
 //            (src/main/store.ts) and broadcasts other windows' changes on storeChanged.
 //   nodeApi  the calls the renderer makes (02 §2.1): existsSync, readFileSync, readFile, copyFileSync,
 //            unlinkSync, getBaseName, pathJoin — file access via synchronous IPC, confined by main to
-//            the app's data directories and dialog-picked files (src/main/fs-guard.ts).
+//            the app's data directories and dialog-picked files (src/main/fs-guard.ts). getBaseName and
+//            pathJoin follow the platform's path rules (posix-path.ts, win32-path.ts on Windows).
 //   evnia    window.__EVNIA__ {hubToken, platform} for the patched SignalR URL (ARCHITECTURE "Big picture"), and
 //            {experimental: {get, setEneFrameBurst}} for the port's opt-in experiments: the Ambiglow page's
 //            "Fast LED upload (experimental)" checkbox (scripts/ui-patches.mjs FAST-LED-UPLOAD). get() is synchronous
@@ -37,7 +38,8 @@ import {
   SEND_CHANNELS,
   syntheticReply,
 } from '../main/shared/channels.ts';
-import { basename, join } from '../main/shared/posix-path.ts';
+import * as posixPath from '../main/shared/posix-path.ts';
+import * as win32Path from '../main/shared/win32-path.ts';
 import { LAN_SYNC_OFF, lanSyncAddressText, normalizeLanSyncSettings, type LanSyncSettings } from '../backend/ambiglow/lan-address.ts';
 
 /** window.__EVNIA__.lanSync's view of the setting: the setting plus the address field's text. */
@@ -102,7 +104,8 @@ export interface PreloadApi {
   };
   evnia: {
     hubToken: string;
-    platform: 'linux';
+    /** process.platform of the app: 'linux', or 'win32' in the Windows build. */
+    platform: NodeJS.Platform;
     /**
      * The port's opt-in experiments. Only the main window gets the real state (other windows see everything off and
      * are refused by main). Nothing of this is a vendor API; only the FAST-LED-UPLOAD patch of the Ambiglow page uses it.
@@ -151,7 +154,8 @@ function unwrap<T>(r: FsSyncResult<T>): T {
   throw fsError(r);
 }
 
-export function createPreloadApi(ipcRenderer: IpcRendererLike, out: PreloadConsole = console): PreloadApi {
+export function createPreloadApi(ipcRenderer: IpcRendererLike, out: PreloadConsole = console, platform: NodeJS.Platform = process.platform): PreloadApi {
+  const path = platform === 'win32' ? win32Path : posixPath;
   const invokeSet = new Set<string>(INVOKE_CHANNELS);
   const sendSet = new Set<string>(SEND_CHANNELS);
   const eventSet = new Set<string>(EVENT_CHANNELS);
@@ -304,8 +308,8 @@ export function createPreloadApi(ipcRenderer: IpcRendererLike, out: PreloadConso
       const r = ipcRenderer.sendSync(INTERNAL_CHANNELS.fsUnlinkSync, p) as FsSyncResult<null>;
       if (!r.ok) out.error('Unlink file error', p, r.message);
     },
-    getBaseName: (p, ext) => basename(p, ext),
-    pathJoin: (...parts) => join(...parts),
+    getBaseName: (p, ext) => path.basename(p, ext),
+    pathJoin: (...parts) => path.join(...parts),
   };
 
   // ───────────── electron-log bridge ─────────────
@@ -368,7 +372,7 @@ export function createPreloadApi(ipcRenderer: IpcRendererLike, out: PreloadConso
     ipc,
     store,
     nodeApi,
-    evnia: { hubToken: boot.hubToken, platform: 'linux', experimental, lanSync },
+    evnia: { hubToken: boot.hubToken, platform, experimental, lanSync },
     noop: () => {},
     electronLog,
   };

@@ -130,6 +130,7 @@ test('lock place: $XDG_RUNTIME_DIR/evnia; under sudo the invoking user\'s runtim
   assert.deepEqual(lockPlace({ XDG_RUNTIME_DIR: '/run/user/1000', SUDO_UID: '1000' }, 0), { dir: '/run/user/1000/evnia', owner: { uid: 1000, gid: 1000 } });
   assert.equal(lockPlace({}, 1000), null);
   assert.equal(lockPlace({ SUDO_UID: '1000' }, 1000), null); // SUDO_UID only matters for root
+  assert.equal(lockPlace({ XDG_RUNTIME_DIR: '/run/user/1000' }, 1000, 'win32'), null, 'no flock on Windows, even with an MSYS2 XDG_RUNTIME_DIR');
   assert.equal(lockFileName('AU00000000001'), 'ddc-AU00000000001.lock');
 
   if (process.getuid?.() !== 0) return; // chown needs root (the Docker test image runs as root)

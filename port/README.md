@@ -5,11 +5,12 @@ This directory is the offline, monitor-only Linux port of Philips **Evnia Precis
 - the vendor's own Vue renderer, extracted and patched at build time from **your** Windows installation (never committed);
 - a new Node backend (`src/backend`) that replaces the Windows .NET service. It answers the renderer's SignalR `GetTaskAsync` calls byte-compatibly and talks to the monitor over USB-DDC, DDC/CI (i2c-dev) and the ENE Ambiglow USB controller.
 
-Target hardware: Philips Evnia 34M2C8600. Targets: GNOME on Wayland and X11, Debian/Ubuntu `.deb`, x86-64.
+Target hardware: Philips Evnia 34M2C8600. Targets: GNOME on Wayland and X11, Debian/Ubuntu `.deb`, x86-64. The same code also builds a Windows installer (`npm run dist:win`, [docs/port/WINDOWS.md](../docs/port/WINDOWS.md)).
 
 | Document | For |
 |---|---|
 | [docs/port/USER-GUIDE.md](../docs/port/USER-GUIDE.md) | Installing and using the app, troubleshooting |
+| [docs/port/WINDOWS.md](../docs/port/WINDOWS.md) | The Windows build |
 | [docs/port/ARCHITECTURE.md](../docs/port/ARCHITECTURE.md) | How the pieces fit together, and why |
 | [docs/port/MAINTAINING.md](../docs/port/MAINTAINING.md) | Tests, updating to a new vendor version, known limitations |
 | `docs/port/impl-*.md` | One implementation note per module (behaviour, deviations from the vendor, tests) |
@@ -36,14 +37,15 @@ src/main/       Electron main: windows, tray, IPC allowlist, store, kill-switch,
 src/preload/    window.ipc / window.store / window.nodeApi (sandboxed, allowlisted)
 src/capture/    hidden follow-video capture page
 scripts/        extract-installer.mjs (vendor installer → ../Evnia Precision Center), import-vendor-ui.mjs +
-                ui-patches.mjs (patch table), build.mjs, package-deb.mjs, lib/
+                ui-patches.mjs (patch table), build.mjs, package-deb.mjs, package-win.mjs, lib/
 packaging/deb/  control, maintainer scripts, udev rules, modules-load, .desktop, README.Debian, man page
+packaging/win/  installer.nsi (NSIS, per-user) and the notice page of the Windows installer
 docker/         Dockerfile.dev (build/test image), Dockerfile.install-test
 test/           unit/, contract/ (golden transcript), e2e/ (Playwright + Electron), install/ (.deb in clean images),
                 fixtures/ (data captured from a Windows installation, anonymized: tools/sanitize-public.py)
 ```
 
-Generated and git-ignored: `node_modules/`, `build/` (vendor import and bundles), `dist/` (the `.deb`), `test/e2e/artifacts/`, `test/install/artifacts/`.
+Generated and git-ignored: `node_modules/` (with `node_modules/.cache/evnia-win32/`, the downloads of `dist:win`), `build/` (vendor import and bundles), `dist/` (the `.deb` and the Windows installer), `test/e2e/artifacts/`, `test/install/artifacts/`.
 
 ## Prerequisites
 
@@ -84,6 +86,7 @@ The container runs as root, so on a Linux host the generated files are root-owne
 | `npm test` | Unit + contract tests (`node --test`, TypeScript run directly) |
 | `xvfb-run -a -s "-screen 0 1920x1080x24" npm run test:e2e` | Electron e2e: shell, capture, and the vendor-UI walkthrough (needs `import-ui` + `build`; about 5 minutes) |
 | `npm run dist:deb` | `.deb` → `dist/evnia-precision-center_<version>_amd64.deb`. `DEBEMAIL` sets the maintainer. |
+| `npm run dist:win` | Windows installer → `dist/evnia-precision-center-offline-<version>-setup.exe` (NSIS; network once for Electron's and koffi's Windows binaries) |
 | `test/install/run.sh` (on the Docker host) | Build, lintian, install and launch checks in clean Debian 13 and Ubuntu 24.04 containers |
 | `npm run start:mock` | Run the app from the checkout against the simulated monitor (needs a display) |
 | `npm run cli -- list \| get <code> \| identity \| caps` | Read-only DDC/CI probing. `set <code> <value> --yes` writes. `--mock` uses the simulator. |
@@ -103,6 +106,7 @@ npm run import-ui && npm run build && npm run dist:deb
 | `EVNIA_VENDOR_ASAR` | Default `app.asar` for `npm run import-ui` |
 | `EVNIA_VENDOR_INSTALLER`, `EVNIA_7Z` | Default installer and 7-Zip executable for `scripts/extract-installer.mjs` |
 | `DEBEMAIL`, `DEBFULLNAME`, `SOURCE_DATE_EPOCH` | Maintainer field and changelog date of the `.deb` |
+| `MAKENSIS`, `NSISDIR` | `makensis` for `npm run dist:win` (default: on `PATH`), and NSIS's data directory for an unpacked NSIS |
 | `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR` | Base of `evnia/` and `EvniaServe/`, and of the lock files and debug flag |
 
 ## Rules of the code base

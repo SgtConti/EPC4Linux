@@ -26,6 +26,12 @@
 // inside it: re-opening it would show the ScreenCast dialog again. An X11 desktop stream is opened at the
 // asked rate; when applyConstraints cannot raise it, it is re-opened with the same source id (no dialog on
 // X11) and its sampler swapped in, still in the same session.
+//
+// Audio (Windows build only, src/main/loopback-audio.ts runs it in a window of its own): getDisplayMedia, which main
+// answers with the primary screen and audio 'loopback' (WASAPI loopback of the default output device). The video
+// track is stopped at once; a ScriptProcessor takes the audio in buffers of bufferSize frames and posts the mean of
+// the channels, which main turns into the vendor's level (audio-level.ts). The same generation rule as for video
+// keeps a stop during getDisplayMedia from leaving a stream behind.
 
 import {
   frameRateFor,
@@ -34,6 +40,7 @@ import {
   type CaptureBridge,
   type CapturePageApi,
   type SetVideoIntervalCommand,
+  type StartAudioCommand,
   type StartVideoCommand,
 } from './protocol.ts';
 
@@ -342,4 +349,92 @@ async function reopenDesktop(state: VideoState, fps: number): Promise<string> {
   return `re-opened the desktop source at ${formatFps(fps)}`;
 }
 
-window.evniaCapture = { startVideo, stopVideo, setVideoInterval };
+interface AudioState {
+  readonly session: number;
+  readonly stream: MediaStream;
+  readonly ctx: AudioContext;
+  readonly processor: ScriptProcessorNode;
+}
+
+let audio: AudioState | null = null;
+let audioGeneration = 0;
+
+function releaseAudio(): void {
+  const state = audio;
+  audio = null;
+  if (!state) return;
+  state.processor.onaudioprocess = null;
+  state.processor.disconnect();
+  stopStream(state.stream);
+  void state.ctx.close().catch(() => undefined);
+}
+
+function stopAudio(): void {
+  audioGeneration++;
+  releaseAudio();
+}
+
+async function startAudio(cmd: StartAudioCommand): Promise<boolean> {
+  const gen = ++audioGeneration;
+  releaseAudio();
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+  } catch (e) {
+    if (gen === audioGeneration) bridge.status(cmd.session, 'audio-error', `loopback capture: ${describe(e)}`);
+    return false;
+  }
+  if (gen !== audioGeneration) {
+    stopStream(stream);
+    return false;
+  }
+  for (const t of stream.getVideoTracks()) t.stop();
+  const track = stream.getAudioTracks()[0];
+  if (!track) {
+    stopStream(stream);
+    bridge.status(cmd.session, 'audio-error', 'the capture has no loopback audio track');
+    return false;
+  }
+  let ctx: AudioContext;
+  try {
+    ctx = new AudioContext({ sampleRate: cmd.sampleRate });
+  } catch (e) {
+    stopStream(stream);
+    bridge.status(cmd.session, 'audio-error', `AudioContext: ${describe(e)}`);
+    return false;
+  }
+  const source = ctx.createMediaStreamSource(new MediaStream([track]));
+  const processor = ctx.createScriptProcessor(cmd.bufferSize, 2, 1);
+  const state: AudioState = { session: cmd.session, stream, ctx, processor };
+  processor.onaudioprocess = (ev) => {
+    if (audio !== state) return;
+    const input = ev.inputBuffer;
+    const mono = new Float32Array(input.length);
+    for (let c = 0; c < input.numberOfChannels; c++) {
+      const data = input.getChannelData(c);
+      for (let i = 0; i < mono.length; i++) mono[i] += data[i] / input.numberOfChannels;
+    }
+    bridge.audio(state.session, mono);
+  };
+  // The processor only runs while connected to the destination; it writes nothing, so its output is silence.
+  source.connect(processor);
+  processor.connect(ctx.destination);
+  track.addEventListener('ended', () => {
+    if (audio !== state) return;
+    releaseAudio();
+    bridge.status(state.session, 'audio-ended', 'loopback capture ended by the system');
+  });
+  audio = state;
+  try {
+    await ctx.resume();
+  } catch (e) {
+    if (audio === state) releaseAudio();
+    bridge.status(cmd.session, 'audio-error', `AudioContext.resume: ${describe(e)}`);
+    return false;
+  }
+  if (audio !== state) return false;
+  bridge.status(cmd.session, 'audio-started', `${ctx.sampleRate} Hz, ${cmd.bufferSize} frames per buffer`);
+  return true;
+}
+
+window.evniaCapture = { startVideo, stopVideo, setVideoInterval, startAudio, stopAudio };

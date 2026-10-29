@@ -7,10 +7,11 @@
 //          buses) → displayChange, so the backend re-resolves its buses.
 //   Mutter `gdbus monitor --session --dest org.gnome.Mutter.DisplayConfig`: the MonitorsChanged
 //          signal (GNOME on X11 and Wayland) fires on every monitor configuration change, including the
-//          refresh-rate-only changes that Electron's display-metrics-changed does not report.
+//          refresh-rate-only changes that Electron's display-metrics-changed does not report. Cinnamon's
+//          Muffin, a fork of Mutter, has the same interface as org.cinnamon.Muffin.DisplayConfig.
 // Both only call onChange, which index.ts routes to DeviceChangeGate.trigger('displayChange'), so the
 // vendor 2000 ms debounce and shieldDisplayChange apply to them (D9 rule 1). A missing tool (no
-// udevadm, no gdbus, not GNOME) leaves Electron's events as the only source.
+// udevadm, no gdbus, neither GNOME nor Cinnamon) leaves Electron's events as the only source.
 
 import type { ChildProcess } from 'node:child_process';
 import type { Logger } from '../backend/types.ts';
@@ -34,16 +35,51 @@ export function isDisplayUevent(e: Uevent): boolean {
   return false;
 }
 
-export const MUTTER_DISPLAY_CONFIG = 'org.gnome.Mutter.DisplayConfig';
-const MUTTER_PATH = '/org/gnome/Mutter/DisplayConfig';
+/**
+ * The D-Bus names of a Mutter-family compositor: GNOME's Mutter, or Cinnamon's Muffin (a fork with the same
+ * DisplayConfig and IdleMonitor interfaces under its own names: org.cinnamon.Muffin.DisplayConfig at
+ * /org/cinnamon/Muffin/DisplayConfig, seen on Cinnamon 6.4 Wayland).
+ */
+export interface MutterService {
+  name: 'Mutter' | 'Muffin';
+  /** Bus name and interface prefix: `org.gnome.Mutter`. */
+  bus: string;
+  /** Object path prefix: `/org/gnome/Mutter`. */
+  path: string;
+}
 
-/** A `gdbus monitor` line announcing Mutter's MonitorsChanged signal. */
-export function isMonitorsChangedSignal(line: string): boolean {
-  return line.trim().startsWith(`${MUTTER_PATH}: ${MUTTER_DISPLAY_CONFIG}.MonitorsChanged `);
+export const MUTTER: MutterService = Object.freeze({ name: 'Mutter', bus: 'org.gnome.Mutter', path: '/org/gnome/Mutter' });
+export const MUFFIN: MutterService = Object.freeze({ name: 'Muffin', bus: 'org.cinnamon.Muffin', path: '/org/cinnamon/Muffin' });
+
+export const MUTTER_DISPLAY_CONFIG = displayConfigName(MUTTER);
+
+export function displayConfigName(service: MutterService): string {
+  return `${service.bus}.DisplayConfig`;
+}
+
+export function displayConfigPath(service: MutterService): string {
+  return `${service.path}/DisplayConfig`;
+}
+
+/** A `gdbus monitor` line announcing the compositor's MonitorsChanged signal. */
+export function isMonitorsChangedSignal(line: string, service: MutterService = MUTTER): boolean {
+  return line.trim().startsWith(`${displayConfigPath(service)}: ${displayConfigName(service)}.MonitorsChanged `);
 }
 
 export function isGnomeSession(env: NodeJS.ProcessEnv): boolean {
   return (env.XDG_CURRENT_DESKTOP ?? '').toUpperCase().split(':').includes('GNOME');
+}
+
+export function isCinnamonSession(env: NodeJS.ProcessEnv): boolean {
+  const desktops = (env.XDG_CURRENT_DESKTOP ?? '').toUpperCase().split(':');
+  return desktops.includes('X-CINNAMON') || desktops.includes('CINNAMON');
+}
+
+/** The session's Mutter-family compositor: Mutter on GNOME, Muffin on Cinnamon, else none. */
+export function mutterServiceFor(env: NodeJS.ProcessEnv): MutterService | null {
+  if (isGnomeSession(env)) return MUTTER;
+  if (isCinnamonSession(env)) return MUFFIN;
+  return null;
 }
 
 export interface LineWatcherOptions {
@@ -105,7 +141,7 @@ export interface DisplayWatchOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-/** Start the udev watcher, and the Mutter watcher on GNOME. */
+/** Start the udev watcher, and the Mutter (GNOME) or Muffin (Cinnamon) watcher. */
 export function startDisplayWatchers(o: DisplayWatchOptions): LineWatcher[] {
   const env = o.env ?? process.env;
   const watchers = [
@@ -121,16 +157,17 @@ export function startDisplayWatchers(o: DisplayWatchOptions): LineWatcher[] {
       },
     }),
   ];
-  if (isGnomeSession(env)) {
+  const mutter = mutterServiceFor(env);
+  if (mutter) {
     watchers.push(
       new LineWatcher({
-        name: 'Mutter MonitorsChanged',
+        name: `${mutter.name} MonitorsChanged`,
         command: 'gdbus',
-        args: ['monitor', '--session', '--dest', MUTTER_DISPLAY_CONFIG, '--object-path', MUTTER_PATH],
+        args: ['monitor', '--session', '--dest', displayConfigName(mutter), '--object-path', displayConfigPath(mutter)],
         log: o.log,
         env,
         onLine: (line) => {
-          if (isMonitorsChangedSignal(line)) o.onChange('Mutter MonitorsChanged');
+          if (isMonitorsChangedSignal(line, mutter)) o.onChange(`${mutter.name} MonitorsChanged`);
         },
       }),
     );

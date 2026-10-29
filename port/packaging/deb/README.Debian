@@ -68,7 +68,14 @@ Desktop notes
 
   * Wayland: "Follow video" Ambiglow asks for screen-sharing permission
     (the desktop portal dialog) once per program run, and GNOME shows its
-    screen-sharing indicator while it runs.
+    screen-sharing indicator while it runs. It needs a portal backend that
+    implements ScreenCast (GNOME, KDE, wlroots). Cinnamon on Wayland has
+    none yet: there Follow video uses Cinnamon's own screen recorder
+    instead (no dialog; the screen is scaled down to 50x40 inside Cinnamon).
+    Each stop leaves "Recording stopped" and a few harmless warnings in
+    ~/.xsession-errors. If the recorder cannot start, Follow video takes
+    screenshots through Cinnamon's screenshot service, at most about 6
+    frames per second.
   * Ambiglow "Follow video" has a Speed slider (with the USB Ambiglow
     controller): Low is the Windows app's timing, Normal (default) follows
     the screen faster, High more smoothly and with more CPU. Changing it

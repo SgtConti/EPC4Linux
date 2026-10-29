@@ -15,7 +15,7 @@
 // 3. packager    @electron/packager linux/x64, app name evnia-precision-center, asar with every *.node
 //                and the koffi/usb packages unpacked, dev dependencies pruned; then the executable's
 //                fuses: RunAsNode, NODE_OPTIONS and --inspect off (scripts/lib/fuses.ts)
-// 4. deb tree    /opt/evnia-precision-center, /usr/bin symlink, .desktop, hicolor icons, udev rules,
+// 4. deb tree    /opt/evnia-precision-center, /usr/bin launcher script, .desktop, hicolor icons, udev rules,
 //                modules-load.d, man page, README.Debian, the mpv example, copyright, changelog, lintian overrides,
 //                DEBIAN/{control,md5sums,postinst,postrm}; modes normalized (the source tree may come
 //                from a Windows bind mount where everything is 0777)
@@ -26,7 +26,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
-import { chmod, cp, lstat, mkdir, open, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -388,7 +388,9 @@ async function debTree(appPath, version, maintainer) {
 
   const usrBin = join(root, 'usr', 'bin');
   await mkdir(usrBin, { recursive: true });
-  await symlink(`${INSTALL_DIR}/${APP_NAME}`, join(usrBin, APP_NAME));
+  // A script, not a symlink: it picks XWayland on Cinnamon Wayland (packaging/deb/evnia-precision-center.sh).
+  await cp(join(packagingDir, `${APP_NAME}.sh`), join(usrBin, APP_NAME));
+  await chmod(join(usrBin, APP_NAME), 0o755);
 
   const place = async (src, dest, mode = 0o644) => {
     await mkdir(dirname(dest), { recursive: true });

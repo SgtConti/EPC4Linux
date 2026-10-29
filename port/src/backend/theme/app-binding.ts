@@ -10,10 +10,12 @@
 // GNOME Wayland, where the feature is inert — ARCHITECTURE "Linux integration"). A host may also offer
 // the optional getForegroundApp() extension (ForegroundAppHost below) with the window's WM_CLASS /
 // app_id, which enables the desktop-id and StartupWMClass rules.
+// Windows build: bindings are executables, as in the vendor app; the vendor's path rule (equality ignoring case)
+// matches them, and the icon comes from the host's getAppIconPng() extension (AppIconHost below).
 
 import { randomBytes } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, lstat, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { Logger } from '../types.ts';
@@ -140,7 +142,14 @@ export async function ensurePrivateDir(dir: string, log: Logger): Promise<boolea
  * file; any other file gives "" without being opened (HostServices.pathAllowed does not apply here: a
  * bound app's path is not a file the user picked in this session).
  */
-export async function genAppIcon(appPath: string, appTempDir: string, log: Logger, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+export async function genAppIcon(
+  appPath: string,
+  appTempDir: string,
+  log: Logger,
+  env: NodeJS.ProcessEnv = process.env,
+  iconPng?: AppIconHost['getAppIconPng'],
+): Promise<string> {
+  if (iconPng) return genExecutableIcon(appPath, appTempDir, log, iconPng);
   if (!appPath || !isAbsolute(appPath)) return '';
   try {
     const s = await stat(appPath);
@@ -171,6 +180,48 @@ export async function genAppIcon(appPath: string, appTempDir: string, log: Logge
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') {
         log.error(`GenAppIcon: copy ${source} → ${target} failed:`, (e as Error).message);
+        return '';
+      }
+    }
+  }
+  return '';
+}
+
+/**
+ * Optional host extension (duck-typed on HostServices, like ForegroundAppHost): the PNG of a program's own icon.
+ * The Windows build answers it with Electron's app.getFileIcon (the vendor extracted the .exe's icon resource,
+ * GO:134-146); genAppIcon then uses it instead of the desktop-entry lookup.
+ */
+export interface AppIconHost {
+  getAppIconPng?(appPath: string): Promise<Uint8Array | null>;
+}
+
+/** genAppIcon with a host-supplied icon: "" unless `appPath` is a drive-letter path of an existing file with an icon. */
+async function genExecutableIcon(appPath: string, appTempDir: string, log: Logger, iconPng: NonNullable<AppIconHost['getAppIconPng']>): Promise<string> {
+  // only a local drive path: a UNC name would make the icon lookup contact that host
+  if (!/^[A-Za-z]:[\\/]/.test(appPath)) return '';
+  let png: Uint8Array | null;
+  try {
+    if (!(await stat(appPath)).isFile()) return '';
+    png = await iconPng(appPath);
+  } catch (e) {
+    log.debug(`GenAppIcon: no icon for ${appPath}:`, (e as Error).message);
+    return '';
+  }
+  if (!png || png.length === 0) {
+    log.debug(`GenAppIcon: no displayable icon for ${appPath}`);
+    return '';
+  }
+  if (!(await ensurePrivateDir(appTempDir, log))) return '';
+  const stamp = Math.floor(Date.now() / 1000);
+  for (let n = 0; n < 100; n++) {
+    const target = join(appTempDir, `${stamp}${n === 0 ? '' : `_${n}`}.png`);
+    try {
+      await writeFile(target, png, { flag: 'wx' });
+      return target;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') {
+        log.error(`GenAppIcon: writing ${target} failed:`, (e as Error).message);
         return '';
       }
     }
@@ -277,10 +328,13 @@ export class BindingResolver {
   readonly #env: NodeJS.ProcessEnv;
   readonly #ttlMs: number;
   readonly #cache = new Map<string, ResolvedBinding>();
+  /** The Windows build: bindings are executables, matched by the vendor rule alone (no desktop entries, no realpath). */
+  readonly #windows: boolean;
 
-  constructor(env: NodeJS.ProcessEnv = process.env, ttlMs = 30_000) {
+  constructor(env: NodeJS.ProcessEnv = process.env, ttlMs = 30_000, platform: NodeJS.Platform = process.platform) {
     this.#env = env;
     this.#ttlMs = ttlMs;
+    this.#windows = platform === 'win32';
   }
 
   /** The launched program (PATH-resolved command, then realpath) with the interpreter/snap/script rules applied. */
@@ -313,7 +367,8 @@ export class BindingResolver {
 
   /**
    * Does `bindPath` match the foreground app? Vendor rule first (OrdinalIgnoreCase equality of the
-   * stored path, SO:3347-3360), then the Linux rules of 20-theme §10.2 item 5:
+   * stored path, SO:3347-3360), and on Windows only that one (a realpath of a UNC binding would contact its
+   * host); then the Linux rules of 20-theme §10.2 item 5:
    *   - `.desktop`: WM_CLASS or app_id equal (ignoring case) to the desktop-file ID or StartupWMClass
    *     (only when the host reports them);
    *   - the real path of the binding (ELF) or of what the entry's Exec runs equals the foreground binary,
@@ -326,6 +381,7 @@ export class BindingResolver {
   async matches(bindPath: string, fg: ForegroundApp, fgReal: string | null): Promise<boolean> {
     const fgPath = fg.exe ?? null;
     if (fgPath !== null && equalsIgnoreCase(bindPath, fgPath)) return true;
+    if (this.#windows) return false;
     const r = await this.#resolve(bindPath);
     for (const id of [fg.wmClass, fg.appId]) {
       if (id && (equalsIgnoreCase(id, r.desktopId) || equalsIgnoreCase(id, r.wmClass))) return true;
@@ -335,6 +391,11 @@ export class BindingResolver {
     if (r.appDirs.some((d) => inside(fgReal, d) || inside(fgPath, d))) return true;
     if (r.snap !== null && (inside(fgPath, `/snap/${r.snap}`) || inside(fgReal, `/snap/${r.snap}`))) return true;
     return false;
+  }
+
+  /** Whether matching looks at real paths (Linux); the Windows build compares the paths as given. */
+  get followsLinks(): boolean {
+    return !this.#windows;
   }
 
   clear(): void {
@@ -350,7 +411,7 @@ export async function findBoundTheme(
 ): Promise<BindingTheme | null> {
   const app: ForegroundApp = typeof fg === 'string' ? { exe: fg } : fg;
   if (!app.exe && !app.wmClass && !app.appId) return null;
-  const fgReal = app.exe ? await realpathOrNull(app.exe) : null;
+  const fgReal = app.exe && resolver.followsLinks ? await realpathOrNull(app.exe) : null;
   for (const t of themes) {
     if (!t) continue;
     for (const b of t.BindAppInfos) {

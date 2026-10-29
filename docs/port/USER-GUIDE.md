@@ -4,6 +4,8 @@ This is an unofficial, offline Linux port of Philips **Evnia Precision Center 1.
 
 It covers the monitor only. It makes no network connection, and it has no firmware updates, accounts or Philips peripherals. See [What was removed](#what-was-removed).
 
+The same code also builds a Windows installer of the offline app. It has a guide of its own: [WINDOWS.md](WINDOWS.md).
+
 It was built for, and tested against a simulation of, the **Philips Evnia 34M2C8600** (EDID name `PHL 34M2C8600`, Realtek scaler). The vendor's model table lists other Evnia monitors too, but none of them has been tested.
 
 > **Status.** Everything was verified against a simulated 34M2C8600 seeded from real Windows logs and settings, and the `.deb` was installed and started in clean Debian 13 and Ubuntu 24.04 containers. The port has **not yet run against the physical monitor**. On your first start, follow [First start on the real monitor](#first-start-on-the-real-monitor).
@@ -58,7 +60,7 @@ The app reaches the monitor in two ways. It prefers the first one.
 Download or build the package (see [Building from source](#building-from-source)), then install it with `apt`, which also installs the libraries it needs:
 
 ```sh
-sudo apt install ./evnia-precision-center_1.13.0-linux.5_amd64.deb
+sudo apt install ./evnia-precision-center_1.13.0-linux.8_amd64.deb
 ```
 
 - Keep the `./`. Without it, apt looks for a package of that name in the archive.
@@ -168,9 +170,13 @@ Follow video samples the screen and sends its colours to the Ambiglow LEDs.
   - If you stop sharing from that indicator, the LEDs keep the last colours until you select Follow video again.
   - If you close or ignore the dialog, the start gives up after 60 seconds. Select Follow video again to get a new dialog.
   - This path needs PipeWire, `xdg-desktop-portal` and a portal backend (`xdg-desktop-portal-gnome` on GNOME). All of them are part of a normal GNOME installation.
+- **Cinnamon on Wayland** has no screen-sharing portal. There, Follow video uses Cinnamon's own screen recorder instead, the one behind Ctrl+Alt+Shift+R. There is no dialog and no indicator, and the speeds are the same as elsewhere (High: about 25 frames per second).
+  - The recorder only takes a frame when the screen changes, so a still screen costs almost nothing.
+  - Each time Follow video stops or changes speed, Cinnamon writes "Recording stopped" and a few warnings to `~/.xsession-errors`. They are harmless.
+  - If the recorder cannot start, Follow video takes screenshots through Cinnamon's screenshot service instead, at most about 6 frames per second.
 - **X11:** there is no dialog. The app captures the **primary display**, as the Windows app did. If the Evnia is not your primary display, make it primary, or Follow video shows another screen's colours.
 
-The capture is reduced to 50×40 pixels before it leaves the capture window. Nothing is recorded or stored.
+The capture is reduced to 50×40 pixels before it leaves the capture window (on Cinnamon Wayland, before it leaves Cinnamon). Nothing is recorded or stored.
 
 #### Speed: how quickly the LEDs follow the screen
 
@@ -607,7 +613,7 @@ docker run --rm --network none -v "$PWD:/repo" -v "$HOME/Downloads:/installer:ro
   node scripts/extract-installer.mjs --installer "/installer/evnia Setup 1.13.0.exe"
 docker run --rm --network none -v "$PWD:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:deb'
-# → port/dist/evnia-precision-center_1.13.0-linux.5_amd64.deb
+# → port/dist/evnia-precision-center_1.13.0-linux.8_amd64.deb
 ```
 
 These commands are for Linux and WSL2. Git Bash on Windows needs `export MSYS_NO_PATHCONV=1` and Windows paths for the volumes: `-v "$(pwd -W):/repo"` and `-v "$(cygpath -w "$HOME/Downloads"):/installer:ro"`. An installed 1.13.0 folder copied from Windows works instead of the installer. [BUILDING.md](../../BUILDING.md) explains both.

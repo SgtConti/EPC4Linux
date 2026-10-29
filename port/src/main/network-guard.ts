@@ -39,7 +39,7 @@ export const CAPTURE_PERMISSIONS: ReadonlySet<string> = new Set(['media', 'displ
  * lexical on the resolved path, which is also what Chromium opens: `..` segments are gone after URL
  * parsing, and percent-encoded separators are refused by fileURLToPath.
  */
-export function isAllowedFileUrl(u: URL, fileRoots: readonly string[]): boolean {
+export function isAllowedFileUrl(u: URL, fileRoots: readonly string[], platform: NodeJS.Platform = process.platform): boolean {
   if (u.protocol !== 'file:' || u.host !== '') return false;
   let p: string;
   try {
@@ -47,9 +47,12 @@ export function isAllowedFileUrl(u: URL, fileRoots: readonly string[]): boolean 
   } catch {
     return false;
   }
+  // Windows paths compare ignoring case, like the file system (a file: URL may spell the drive letter either way).
+  const fold = platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s;
+  const path = fold(p);
   return fileRoots.some((r) => {
-    const root = resolve(r);
-    return p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
+    const root = fold(resolve(r));
+    return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
   });
 }
 

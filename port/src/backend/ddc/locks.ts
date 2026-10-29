@@ -81,9 +81,15 @@ export interface LockPlace {
 /**
  * Where the lock files live (20 §2.4): `$XDG_RUNTIME_DIR/evnia`. sudo drops XDG_RUNTIME_DIR, so as
  * root with SUDO_UID set the invoking user's runtime directory `/run/user/<SUDO_UID>` is used, and the
- * files root creates are given to that user. Returns null when there is no runtime directory.
+ * files root creates are given to that user. Returns null when there is no runtime directory, and on Windows:
+ * there is no flock(2) there, and WinUSB lets only one program open the bridge anyway.
  */
-export function lockPlace(env: NodeJS.ProcessEnv = process.env, uid: number = process.getuid?.() ?? -1): LockPlace | null {
+export function lockPlace(
+  env: NodeJS.ProcessEnv = process.env,
+  uid: number = process.getuid?.() ?? -1,
+  platform: NodeJS.Platform = process.platform,
+): LockPlace | null {
+  if (platform === 'win32') return null;
   const numeric = (v: string | undefined) => (v !== undefined && /^\d+$/.test(v) ? Number(v) : null);
   const sudoUid = uid === 0 ? numeric(env.SUDO_UID) : null;
   const runtime = env.XDG_RUNTIME_DIR || (sudoUid !== null ? `/run/user/${sudoUid}` : '');

@@ -4,7 +4,8 @@ This repository holds an unofficial, **offline, monitor-only Linux port** of the
 
 - It controls a Philips Evnia monitor: picture modes, game settings, input, audio, system settings, profiles and Ambiglow lighting.
 - It talks to the monitor over the monitor's USB-DDC bridge, DDC/CI (i2c) and the Ambiglow USB controller.
-- It targets GNOME on Wayland and X11 and is packaged as a `.deb`.
+- It targets GNOME on Wayland and X11, and also runs on Cinnamon (on Cinnamon Wayland, which has no ScreenCast portal yet, Follow video records the screen through Cinnamon's own screen recorder). It is packaged as a `.deb`.
+- The same build also makes a Windows installer, "Evnia Precision Center Offline" ([`docs/port/WINDOWS.md`](docs/port/WINDOWS.md)): the offline app with the port's additions, for Windows 10 and 11. It talks to the monitor over its USB cable only, and it has not run on Windows yet.
 - It was built for the Philips Evnia 34M2C8600.
 - It makes no network connection, and it has no firmware updates, accounts or peripheral support. The one exception is opt-in: Follow video can send its colours to a Hubitat hub or Home Assistant on your local network ([`hubitat/`](hubitat/README.md), [`home-assistant/`](home-assistant/README.md)), off by default.
 
@@ -17,6 +18,7 @@ This repository holds an unofficial, **offline, monitor-only Linux port** of the
 | [`home-assistant/`](home-assistant/README.md) | Home Assistant custom integration ("Ambient Color Sync"): lights follow EPC4Linux's Follow video colours, or a Hyperion server |
 | [`hubitat/`](hubitat/README.md) | Hubitat app and driver ("Ambient Color Sync"): smart lights follow EPC4Linux's Follow video colours, or a Hyperion server |
 | [`docs/port/USER-GUIDE.md`](docs/port/USER-GUIDE.md) | Installing, using and troubleshooting the app |
+| [`docs/port/WINDOWS.md`](docs/port/WINDOWS.md) | The Windows build: building the installer, installing, differences, troubleshooting |
 | [`docs/port/ARCHITECTURE.md`](docs/port/ARCHITECTURE.md) | Design of the port |
 | [`docs/port/MAINTAINING.md`](docs/port/MAINTAINING.md) | Tests, updating to a new vendor version, known limitations |
 | `docs/port/impl-*.md` | Implementation notes, one per module |
@@ -28,14 +30,16 @@ This repository holds an unofficial, **offline, monitor-only Linux port** of the
 Quick start:
 
 1. Build the package as described in [BUILDING.md](BUILDING.md). You need Docker and the vendor's Windows installer `evnia Setup 1.13.0.exe`, which you download yourself from Philips.
-2. Install it with `sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.5_amd64.deb`.
+2. Install it with `sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.8_amd64.deb`.
 3. Read the [user guide](docs/port/USER-GUIDE.md).
+
+For Windows, build `port/dist/evnia-precision-center-offline-1.13.0-win.8-setup.exe` with `npm run dist:win` instead ([BUILDING.md section 12](BUILDING.md#12-the-windows-installer)) and run it on the Windows computer.
 
 ## Legal notice
 
 - **Unofficial.** This is an independent project, not affiliated with, authorised, endorsed or supported by Philips, Top Victory Investments Ltd. (TPV/MMD) or Zeasn. "Philips", "Evnia" and "Ambiglow" are trademarks of their respective owners and are used only to describe compatibility.
 - **No vendor software included.** Evnia Precision Center is proprietary software of its respective owners. This repository does not contain or distribute it (the vendor's application in `Evnia Precision Center/` and the tools' output in `work/` are git-ignored). The port was built by analysing that software solely to make independently written software interoperate with hardware you own.
-- **Bring your own copy.** Building requires your own lawfully obtained copy of Evnia Precision Center 1.13.0. The build extracts and modifies parts of it (the user interface and three data files), so `port/build/` and the resulting `.deb` contain the vendor's proprietary material. They are for **personal use only; do not redistribute them.**
+- **Bring your own copy.** Building requires your own lawfully obtained copy of Evnia Precision Center 1.13.0. The build extracts and modifies parts of it (the user interface and three data files), so `port/build/`, the resulting `.deb` and the Windows installer contain the vendor's proprietary material. They are for **personal use only; do not redistribute them.**
 - **Documentation.** `docs/re/` describes the behaviour of the original software and quotes only short fragments where needed for interoperability.
 - **No warranty.** Provided "as is". Changing monitor settings over DDC/CI and USB is at your own risk; "Reset profile" and "Factory reset" also reset the monitor itself.
 

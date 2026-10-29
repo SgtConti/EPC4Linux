@@ -15,8 +15,8 @@ Companion documents:
 | **No online features** | Every cloud touchpoint (N01–N40 in `14-online-sweep.md`) is removed or stubbed. A network kill-switch in the main process, a Node-side egress guard and a local-only CSP back this up. The backend never opens outbound sockets. |
 | **No firmware OTA** | `DisplayFW_UpdateFirmversion` always fails. The FwUpdate tab is hidden (`OTA-OFF`, `OTAEnable:false`). No flashing code ships. |
 | **Reset keeps the vendor's monitor reset** (binding decision) | `Theme_ResetCurProfile` (Profile → Reset) and `FactoryReset` (Settings → Factory reset) send VCP 0x04 = 1, the monitor's own factory reset, exactly like the Windows app. This is documented for users in USER-GUIDE.md, README.Debian, the man page and the package description. |
-| **Targets** | GNOME on Wayland and X11 sessions, x86-64 only. |
-| **Packaging** | `.deb` only. Tested on Debian 13 and Ubuntu 24.04. |
+| **Targets** | GNOME on Wayland and X11 sessions, x86-64 only. Added 2026-10-28: a Windows 10/11 build of the same code ([WINDOWS.md](WINDOWS.md)). |
+| **Packaging** | `.deb`, tested on Debian 13 and Ubuntu 24.04; and a per-user NSIS installer for Windows, built on Linux (`npm run dist:win`), not yet run on Windows. |
 
 Reference hardware: Philips Evnia 34M2C8600 (EDID `PHL`/`0xC29F`, scaler RTD2738VL). It has a VIA Labs USB-DDC bridge at `2109:8884` and an ENE Ambiglow MCU at `0cf2:a201`.
 
@@ -131,6 +131,21 @@ Reference hardware: Philips Evnia 34M2C8600 (EDID `PHL`/`0xC29F`, scaler RTD2738
 | Tray | Electron `Tray` (StatusNotifierItem). It needs the AppIndicator extension on vanilla GNOME. Without a tray host (`org.kde.StatusNotifierWatcher`, or XEmbed on non-GNOME X11), closing the window quits and `--openAsHidden` shows the window. |
 | Helper processes | `udevadm`, `gdbus`, `parec`, `pactl`, `xprop` start through `setpriv --pdeathsig TERM`, so they die with the app. |
 | Files | `~/.config/evnia` (Electron `userData`: `config.json`, logs `YY-MM-DD.log`), `~/.config/EvniaServe` (themes, profiles, `Config/`, backend logs `YYYY-MM-DD.txt`), `$XDG_RUNTIME_DIR/evnia` (DDC lock files), `$XDG_RUNTIME_DIR/EvniaServe` (temporary app icons), `$XDG_RUNTIME_DIR/evnia-debug-open.tmp` (debug flag) |
+
+## Windows build
+
+The same sources, with `process.platform === 'win32'` choosing the Windows side at a few points; [WINDOWS.md](WINDOWS.md) is the guide, impl-electron-shell "Windows build" the module notes.
+
+| Concern | Implementation |
+|---|---|
+| Identity and files | "Evnia Precision Center Offline", `evnia-precision-center.exe`, `%APPDATA%\evnia-offline` and `%APPDATA%\EvniaServe-offline`, so the vendor's installation (`%APPDATA%\evnia`, `%APPDATA%\EvniaServe`) is never shared or rewritten |
+| DDC/CI | USB-DDC only: the VIA bridge and the ENE controller through libusb's WinUSB backend (the vendor's own binding). No i2c-dev and no GPU path (the vendor's ADL/NVAPI/IGCL libraries are not reimplemented). |
+| Discovery step 1 | The Monitor device class and its EDID registry values (SetupAPI through koffi, `ddc/win-displays.ts`) instead of `/sys/class/drm` |
+| Hotplug | `WM_DEVICECHANGE` on the main window → a USB list comparison (`LibusbBackend` `hotplug: 'notified'`); Electron's display events |
+| Capture | Electron desktop capture of the primary screen; follow-audio through Chromium's WASAPI loopback in a hidden window (`main/loopback-audio.ts`) |
+| Desktop integration | The vendor's login item and `.exe` app picker, user32 foreground program, `powercfg` display timeout plus the system execution state, Dynamic Lighting from the registry, the notification-area tray |
+| Paths from the renderer | win32 `pathJoin`/`getBaseName` in the preload; drive-letter paths only in the path guard and `local:` (a UNC path would open an SMB connection before any check) |
+| Packaging | `@electron/packager` win32 (version resources and icon by resedit, no Wine), the same fuses as the `.deb`, koffi's win32 binary pinned by `package-lock.json`, then `makensis` |
 
 ## Build and test pipeline
 

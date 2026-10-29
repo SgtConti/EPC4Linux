@@ -12,7 +12,7 @@ import { formatVidPid } from './ids.ts';
 export type UsbErrorCode =
   /** libusb could not be loaded or initialised; USB features are off. */
   | 'unavailable'
-  /** LIBUSB_ERROR_ACCESS: the device node is not accessible (missing udev rule). */
+  /** LIBUSB_ERROR_ACCESS: the device node is not accessible (missing udev rule; on Windows: open in another program). */
   | 'access'
   /** The device is gone (unplugged, or re-enumerated at a new address). */
   | 'no-device'
@@ -46,6 +46,20 @@ export class UsbError extends Error {
 export const USB_PERMISSION_HINT =
   'install the Evnia Precision Center udev rules (TAG+="uaccess" for 2109:8884, 0cf2:a201 and 0cf2:b205), ' +
   'run "sudo udevadm control --reload && sudo udevadm trigger", then re-plug the monitor\'s USB upstream cable';
+
+/**
+ * The same on Windows. WinUSB opens a device for one program at a time, and LIBUSB_ERROR_ACCESS there means another one
+ * holds it: in practice the vendor's Evnia Precision Center (its EvniaServe service keeps both functions open, 08 §4.1,
+ * 09 §3.3). LIBUSB_ERROR_NOT_SUPPORTED means the function has no WinUSB driver.
+ */
+export const WINDOWS_USB_ACCESS_HINT =
+  'another program has it open: quit the vendor\'s Evnia Precision Center (its tray icon, or end "EvniaServe" in Task Manager), ' +
+  'then re-plug the monitor\'s USB upstream cable';
+
+/** The access hint of this platform. */
+export function usbAccessHint(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? WINDOWS_USB_ACCESS_HINT : USB_PERMISSION_HINT;
+}
 
 // libusb_error (negative) → code, name
 const LIBUSB_ERRORS = new Map<number, [UsbErrorCode, string]>([
@@ -126,7 +140,7 @@ export function fromLibusbError(err: unknown, op: string, device: Pick<UsbDevice
   const where = describeDevice(device);
   const message =
     code === 'access'
-      ? `No permission to open USB device ${where}; ${USB_PERMISSION_HINT}`
+      ? `No permission to open USB device ${where}; ${usbAccessHint()}`
       : `${op} on USB device ${where} failed: ${name}`;
   return new UsbError(code, message, { errno, cause: err });
 }

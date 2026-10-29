@@ -247,3 +247,13 @@ class Parser {
 export function parseGVariant(text: string): GVariantValue {
   return new Parser(text).parseAll();
 }
+
+const STRING_ESCAPES: Readonly<Record<string, string>> = { '\\': '\\\\', "'": "\\'", '\n': '\\n', '\r': '\\r', '\t': '\\t' };
+
+/**
+ * `s` as a GVariant text string literal, the form `gdbus call` parses its arguments in: single-quoted, with
+ * backslashes, quotes and line breaks escaped (the parser reads `\n`, `\r` and `\t` back as the characters).
+ */
+export function gvariantString(s: string): string {
+  return `'${s.replace(/[\\'\n\r\t]/g, (c) => STRING_ESCAPES[c]!)}'`;
+}

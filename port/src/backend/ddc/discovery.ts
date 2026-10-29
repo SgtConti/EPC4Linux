@@ -13,6 +13,8 @@
 // that bridge or bus (and of the monitor once it is known), shared with the driver's channels and
 // with other processes (20 §2.3/§2.4, locks.ts). A rescan can therefore run while the driver polls.
 // The current-display choice, the capability read and the transport selection belong to the driver.
+// Windows build: step 1 comes from the Monitor device class instead (win-displays.ts, `displays`), without i2c
+// buses, so steps 2-3 are the whole transport choice there.
 
 import { readFile, readdir, realpath } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -206,6 +208,11 @@ export interface DiscoveryOptions {
   log?: Logger;
   /** Root of sysfs (tests pass a temporary fake tree). */
   sysfsRoot?: string;
+  /**
+   * The connected displays with their EDID (step 1). Default: the DRM connectors under `sysfsRoot`. The Windows build
+   * passes win-displays.ts scanWindowsDisplays, whose connectors have no i2c bus (USB-DDC only).
+   */
+  displays?: () => Promise<DrmConnector[]>;
   /** Directory holding the i2c-dev nodes. */
   devRoot?: string;
   /** USB access; without it only i2c-dev transports are found. */
@@ -256,7 +263,7 @@ async function scan(options: DiscoveryOptions): Promise<DiscoveredMonitor[]> {
   const processLock = resolveProcessLock(options.channel?.processLock);
 
   // 1. Connected connectors with a parseable EDID of a supported brand (DDCHelAPIIni("PHL") filter).
-  const connectors = await scanDrmConnectors(sysfs);
+  const connectors = options.displays ? await options.displays() : await scanDrmConnectors(sysfs);
   const displays: Array<{ connector: DrmConnector; edid: EdidDetails }> = [];
   for (const c of connectors) {
     if (c.status !== 'connected') continue;
@@ -470,6 +477,8 @@ async function identifyBridge(
 
 async function attachEne(usb: UsbBackend, candidates: Candidate[], log: Logger | undefined): Promise<void> {
   const enes = await usb.list((d) => d.vendorId === ENE_VENDOR_ID && ENE_PRODUCT_IDS.has(d.productId));
+  // Without an ENE the Ambiglow page offers only the monitor's own effects (no ENE effects, no port rows): say so.
+  if (enes.length === 0 && candidates.some((c) => c.via)) log?.info('No ENE Ambiglow controller listed on USB; Ambiglow uses DDC only until one appears');
   for (const ene of enes) {
     const free = candidates.filter((c) => !c.ene);
     let best: Candidate | undefined;

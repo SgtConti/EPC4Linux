@@ -1,7 +1,8 @@
 // MonitorManager: the display half of SystemOper's device scan (SystemOper.smethod_0/smethod_5 for
 // DeviceType.PHL_CDeviceDisplay, GClass3.ConnectionCkecked / FnRecheckConnectionByUSB / SwitchDisplay),
 // on Linux discovery (ddc/discovery.ts, 20-monitor-io-linux-consolidation §2.3) with one PhlDisplay per
-// physical monitor.
+// physical monitor. The Windows build discovers the displays through the Monitor device class instead of
+// sysfs (ddc/win-displays.ts) and has no i2c-dev path, so its monitors are driven over USB-DDC only.
 //
 // Scan kinds (05 §2.5, 20-monitor-io §5 D9):
 //   'all'      Start / Device_Rescan / PHL_Rescan: discovery, reconcile, fast connect of every display; the
@@ -32,6 +33,7 @@ import { type DdcChannelOptions, type DdcClock, NO_DELAY_TIMINGS, realClock } fr
 import { type DiscoveryOptions, ENE_VENDOR_ID, discoverMonitors } from '../ddc/discovery.ts';
 import { errorText } from '../ddc/errors.ts';
 import { type I2cSyscalls, linuxI2cSyscalls } from '../ddc/transports/i2cdev.ts';
+import { scanWindowsDisplays } from '../ddc/win-displays.ts';
 import { type SimulatedMonitor, DEFAULT_MOCK_SYSFS, createMock34M2C8600, writeMockSysfs } from '../ddc/transports/mock.ts';
 import type { MockMonitorSpec } from '../ddc/transports/mock-34m2c8600.ts';
 import { ViaUsbTransport } from '../ddc/transports/via.ts';
@@ -71,6 +73,8 @@ export interface MonitorManagerOptions {
   sysfsRoot?: string;
   devRoot?: string;
   i2c?: I2cSyscalls;
+  /** Real mode: the platform whose display source is used (default process.platform; 'win32': ddc/win-displays.ts). */
+  platform?: NodeJS.Platform;
 }
 
 /** The simulated hardware behind EVNIA_MOCK_MONITOR (exposed for tests and diagnostics). */
@@ -89,6 +93,8 @@ interface Environment {
   i2c: I2cSyscalls;
   sysfsRoot: string;
   devRoot: string;
+  /** The display source of discovery step 1 when it is not sysfs (the Windows build). */
+  displays?: DiscoveryOptions['displays'];
   channel: DdcChannelOptions;
   mock?: MockHardware;
 }
@@ -306,11 +312,13 @@ export class MonitorManagerImpl implements MonitorManager {
       this.#log.info('hardware access disabled: no monitors');
       return null;
     }
+    const windows = (this.#options.platform ?? process.platform) === 'win32';
     return {
       usb: opts.usb ?? new LibusbBackend({ log: this.#log.child('usb') }),
       i2c: this.#options.i2c ?? linuxI2cSyscalls(),
       sysfsRoot: this.#options.sysfsRoot ?? '/sys',
       devRoot: this.#options.devRoot ?? '/dev',
+      ...(windows ? { displays: () => scanWindowsDisplays() } : {}),
       channel: this.#options.channel ?? {},
     };
   }
@@ -348,6 +356,7 @@ export class MonitorManagerImpl implements MonitorManager {
       log: this.#log.child('discovery'),
       sysfsRoot: env.sysfsRoot,
       devRoot: env.devRoot,
+      ...(env.displays ? { displays: env.displays, probeUnlinkedBuses: false } : {}),
       usb: env.usb,
       i2c: env.i2c,
       supportsModel: dict ? (name) => dict.supportsModel(name) : undefined,

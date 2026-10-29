@@ -165,6 +165,30 @@ test('load-time repairs: invalid names, duplicates, IsDefault, SelProfileName an
   ]);
 });
 
+test('the Windows build keeps the vendor\'s executable bindings and matches them by the vendor rule', async (t) => {
+  const exe = 'C:\\Games\\Game\\game.exe';
+  const h = await harness(t, { start: false, store: { platform: 'win32', appWatchIntervalMs: 5 } });
+  await mkdir(join(h.serve, 'Theme', 'Gaming'), { recursive: true });
+  await writeFile(
+    join(h.serve, 'Theme', 'DataTheme.cfg'),
+    '\ufeff' +
+      JSON.stringify({
+        ThemeInfos: [
+          { Name: 'User', IsDefault: true, SelProfileName: 'Default', ProfileNames: ['Default'], CycleProfileNames: ['Default'], BindAppInfos: [] },
+          { Name: 'Gaming', IsDefault: false, SelProfileName: 'Default', ProfileNames: ['Default'], CycleProfileNames: ['Default'], BindAppInfos: [{ BindAppFilePath: exe, BindAppIconPath: '' }] },
+        ],
+      }),
+  );
+  await h.store.start();
+  const infos = (await h.call('Theme_GetThemeInfos')).Tag as Array<{ Name: string; BindAppInfos: Array<{ BindAppFilePath: string }> }>;
+  assert.deepEqual(infos.find((i) => i.Name === 'Gaming')?.BindAppInfos.map((b) => b.BindAppFilePath), [exe]);
+  // CheckTopApp: the foreground executable equal to the binding, ignoring case, switches to the bound theme.
+  await h.call('Theme_GetCurTheme');
+  h.foreground.path = 'c:\\games\\game\\GAME.EXE';
+  for (let i = 0; i < 200 && !h.notifications.some((n) => n.name === 'NotifyUISwitchTheme'); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(h.notifications.filter((n) => n.name === 'NotifyUISwitchTheme').map((n) => n.tag), ['Gaming']);
+});
+
 test('start() rejects with "InitEnviroment error" while DataTheme.cfg cannot be written, and retries (SO:107-133)', async (t) => {
   const h = await harness(t, { start: false });
   // A file where the Theme directory must go makes every write fail.

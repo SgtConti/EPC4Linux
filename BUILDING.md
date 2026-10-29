@@ -17,6 +17,7 @@ Contents:
 9. [Troubleshooting](#9-troubleshooting)
 10. [Optional: the reverse-engineering toolchain](#10-optional-the-reverse-engineering-toolchain)
 11. [About the test data](#11-about-the-test-data)
+12. [The Windows installer](#12-the-windows-installer)
 
 ---
 
@@ -30,7 +31,7 @@ Contents:
 | Network | **Once**, for the base image and for `npm ci`, which also downloads Electron. Extracting, building, testing and running need no network. |
 | The vendor application | The Windows installer `evnia Setup 1.13.0.exe`, or an installed Evnia Precision Center **1.13.0** folder copied from Windows. [Section 3](#3-get-the-vendor-application-1130) explains where to get it. |
 
-Building without Docker is possible on Debian or Ubuntu with Node 22; see [section 7](#7-building-without-docker). A native Windows build is not supported: the native Node modules must be Linux builds, and the packaging uses dpkg tools.
+Building without Docker is possible on Debian or Ubuntu with Node 22; see [section 7](#7-building-without-docker). Building on a Windows host is not supported: the native Node modules must be Linux builds, and the packaging uses dpkg tools. A **Windows installer** of the app is built on Linux too, in the same image; see [section 12](#12-the-windows-installer).
 
 ## 2. Get the source
 
@@ -140,7 +141,7 @@ docker run --rm --network none -v "$REPO_DIR:/repo" -v "$INSTALLER_DIR:/installe
 # 4. Import and patch the vendor UI, build the app, package it (no network)
 docker run --rm --network none -v "$REPO_DIR:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:deb'
-# -> port/dist/evnia-precision-center_1.13.0-linux.5_amd64.deb
+# -> port/dist/evnia-precision-center_1.13.0-linux.8_amd64.deb
 ```
 
 An `evnia-port-dev` image built from an older checkout may lack tools that the current `Dockerfile.dev` installs, for example 7-Zip. Run step 1 again after every pull that changes `port/docker/Dockerfile.dev`. Docker reuses what did not change.
@@ -193,7 +194,7 @@ Expected results:
 On the Debian or Ubuntu machine the monitor is connected to:
 
 ```sh
-sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.5_amd64.deb
+sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.8_amd64.deb
 ```
 
 Keep the `./`: without it, apt looks for a package of that name in the archive. apt also installs the libraries the package depends on.
@@ -331,3 +332,21 @@ python3 tools/sanitize-public.py --check --public-only     # exit 0: nothing ide
 On Windows, run `py -3 tools/sanitize-public.py --check --public-only` instead: in Git Bash, `python3` is usually the Microsoft Store placeholder.
 
 [MAINTAINING.md, "Test data and privacy"](docs/port/MAINTAINING.md#test-data-and-privacy) explains how to add new captured data.
+
+## 12. The Windows installer
+
+The same build also packages the app for Windows: `npm run dist:win` writes `port/dist/evnia-precision-center-offline-<version>-setup.exe`, a per-user NSIS installer (about 125 MB). It runs on the Linux build host; neither Windows nor Wine is needed.
+
+```sh
+# after steps 1-3 of section 4 (rebuild the image once: it has NSIS since dist:win was added)
+docker run --rm -v "$REPO_DIR:/repo" -w /repo/port evnia-port-dev \
+  bash -c 'npm run import-ui && npm run build && npm run dist:win'
+# -> port/dist/evnia-precision-center-offline-1.13.0-win.8-setup.exe
+```
+
+- It needs the network once: Electron's Windows build (checked against the SHA-256 in `node_modules/electron/checksums.json`) and koffi's Windows binary (checked against `package-lock.json`). Both are cached in `port/node_modules/.cache/evnia-win32/`.
+- Without Docker: `sudo apt install nsis`, then `npm run dist:win` in `port/`.
+- The installer contains vendor material like the `.deb`: keep it for your own use.
+
+[docs/port/WINDOWS.md](docs/port/WINDOWS.md) covers the options, installing, the first start, the differences from the Linux build and troubleshooting.
+

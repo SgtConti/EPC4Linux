@@ -60,6 +60,7 @@ import {
   moveFile,
   pruneTempIcons,
   type ForegroundApp,
+  type AppIconHost,
   type ForegroundAppHost,
 } from './app-binding.ts';
 import { DEVICE_TYPES, getRealDeviceType, isSubDeviceType } from './device-types.ts';
@@ -112,7 +113,7 @@ import {
   isValidNewName,
   sha1Prefix10,
 } from './names.ts';
-import { DEFAULT_PROFILE, LOGS_DIR_NAME, SERVE_DATA_NAME, USER_THEME, WorkspacePaths, defaultAppTempDir } from './paths.ts';
+import { DEFAULT_PROFILE, LOGS_DIR_NAME, SERVE_DATA_NAME, USER_THEME, WINDOWS_SERVE_DATA_NAME, WorkspacePaths, defaultAppTempDir } from './paths.ts';
 
 /** What the .NET dispatcher replies when a Bridge method throws (TargetInvocationException, 20-backend-host-tail §1.3). */
 export const TARGET_INVOCATION_MSG = 'Exception has been thrown by the target of an invocation.';
@@ -145,6 +146,8 @@ export interface ThemeStoreOptions {
   env?: NodeJS.ProcessEnv;
   /** Executables of this app, never treated as a foreground app to bind (default: process.execPath). */
   selfExecutables?: readonly string[];
+  /** 'win32': the Windows build keeps (and matches) the vendor's executable bindings. Default process.platform. */
+  platform?: NodeJS.Platform;
 }
 
 /** One hold of the operation lock. */
@@ -238,7 +241,7 @@ function isPresent<T>(v: T | null | undefined): v is T {
   return v !== null && v !== undefined;
 }
 
-type InternalOptions = Required<Omit<ThemeStoreOptions, 'appTempDir' | 'env' | 'selfExecutables'>> & { env: NodeJS.ProcessEnv };
+type InternalOptions = Required<Omit<ThemeStoreOptions, 'appTempDir' | 'env' | 'selfExecutables' | 'platform'>> & { env: NodeJS.ProcessEnv };
 
 export class ThemeStoreImpl implements ThemeStore {
   readonly paths: WorkspacePaths;
@@ -251,6 +254,8 @@ export class ThemeStoreImpl implements ThemeStore {
   readonly #listeners = new Set<(e: ThemeSwitchEvent) => void>();
   readonly #watcher: AppBindingWatcher;
   readonly #resolver: BindingResolver;
+  /** The Windows build: Windows-path app bindings are the vendor's own, kept as they are. */
+  readonly #windows: boolean;
   readonly #selfExecutables: readonly string[];
   /** Macro_* operations (theme/macros.ts), on this engine's operation lock. */
   readonly macros: MacroOps;
@@ -275,7 +280,8 @@ export class ThemeStoreImpl implements ThemeStore {
       participantTimeoutMs: Math.min(options.participantTimeoutMs ?? DEFAULT_PARTICIPANT_TIMEOUT_MS, MAX_TIMER_MS),
       env,
     };
-    this.#resolver = new BindingResolver(env);
+    this.#windows = (options.platform ?? process.platform) === 'win32';
+    this.#resolver = new BindingResolver(env, undefined, this.#windows ? 'win32' : 'linux');
     this.#selfExecutables = options.selfExecutables ?? [process.execPath];
     this.macros = new MacroOps({
       paths: this.paths,
@@ -417,7 +423,8 @@ export class ThemeStoreImpl implements ThemeStore {
    * dropped (an entry named ".." would let Theme_Del delete the whole tree), case-insensitive duplicate
    * theme names keep only the first, "User" is the only IsDefault theme, SelProfileName must be one of
    * ProfileNames, CycleProfileNames ⊆ ProfileNames without duplicates, and Windows-path app bindings
-   * (never matchable on Linux, 20-theme §10.1 "Migration") are dropped. Existing names are checked for
+   * (never matchable on Linux, 20-theme §10.1 "Migration") are dropped, except in the Windows build, where they
+   * are the vendor's own. Existing names are checked for
    * path safety only (isValidName), not with the stricter rule for new names, so no copied Windows
    * profile is lost.
    */
@@ -453,7 +460,7 @@ export class ThemeStoreImpl implements ThemeStore {
     t.CycleProfileNames = [...new Set(t.CycleProfileNames.filter((n): n is string => n !== null && t.ProfileNames.includes(n)))];
     t.BindAppInfos = t.BindAppInfos.filter((b): b is BindAppInfoModel => {
       if (!b) return false;
-      if (b.BindAppFilePath !== null && WINDOWS_PATH.test(b.BindAppFilePath)) {
+      if (!this.#windows && b.BindAppFilePath !== null && WINDOWS_PATH.test(b.BindAppFilePath)) {
         this.#log.info(`DataTheme: dropping Windows app binding ${b.BindAppFilePath} of ${t.Name}`);
         return false;
       }
@@ -1124,7 +1131,9 @@ export class ThemeStoreImpl implements ThemeStore {
 
   /** Comm_GenAppIcon (SO:694-697, GO:134-146): Tag = temp icon path or "". */
   async genAppIcon(appPath: string): Promise<JsonResult> {
-    return succ(await genAppIcon(appPath, this.paths.appTemp, this.#log, this.#opts.env));
+    const host = this.#core.host as HostServices & AppIconHost;
+    const iconPng = typeof host.getAppIconPng === 'function' ? (p: string) => host.getAppIconPng!(p) : undefined;
+    return succ(await genAppIcon(appPath, this.paths.appTemp, this.#log, this.#opts.env, iconPng));
   }
 
   // ───────────────────────────── profile management (TO:268-501) ─────────────────────────────
@@ -1584,13 +1593,13 @@ export class ThemeStoreImpl implements ThemeStore {
 
   /**
    * SO:257-277 (runs as a file-queue task). Safety net (port): the tree is wiped only when it really is
-   * an "EvniaServe" directory; for any other configured root only the engine's own sub-trees (Theme,
-   * Config, Cache) are removed.
+   * an "EvniaServe" directory (the Windows build's "EvniaServe-offline"); for any other configured root only
+   * the engine's own sub-trees (Theme, Config, Cache) are removed.
    */
   async #wipeServeData(): Promise<void> {
     const root = this.paths.appData;
     const own = new Set(['Theme', 'Config', 'Cache']);
-    const whole = basename(root) === SERVE_DATA_NAME;
+    const whole = basename(root) === SERVE_DATA_NAME || basename(root) === WINDOWS_SERVE_DATA_NAME;
     let entries: Dirent[];
     try {
       entries = await readdir(root, { withFileTypes: true });

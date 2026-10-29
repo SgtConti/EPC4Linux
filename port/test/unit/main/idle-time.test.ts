@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { createLogger, silentSink } from '../../../src/backend/core/log.ts';
 import { isIdle } from '../../../src/backend/ambiglow/idle.ts';
 import type { CommandResult } from '../../../src/main/child-process.ts';
-import { IDLE_FAST_POLL_MS, IdleTimeSource, MUTTER_IDLE_ARGS, parseIdletime, useMutterIdle } from '../../../src/main/idle-time.ts';
+import { MUFFIN } from '../../../src/main/display-watch.ts';
+import { IDLE_FAST_POLL_MS, idleMonitorArgs, IdleTimeSource, MUTTER_IDLE_ARGS, parseIdletime, useMutterIdle } from '../../../src/main/idle-time.ts';
 
 const log = createLogger('test', silentSink);
 const tick = () => new Promise((r) => setImmediate(r));
@@ -18,6 +19,24 @@ test('Mutter is used on GNOME Wayland only; GetIdletime replies are parsed', () 
   assert.equal(parseIdletime('(uint64 61234,)\n'), 61234);
   assert.throws(() => parseIdletime("('x',)"), /unexpected/);
   assert.deepEqual(MUTTER_IDLE_ARGS.slice(-2), ['--method', 'org.gnome.Mutter.IdleMonitor.GetIdletime']);
+});
+
+test('Cinnamon Wayland: Muffin\'s idle monitor, same call under org.cinnamon.Muffin', async () => {
+  assert.equal(useMutterIdle({ XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'X-Cinnamon' }), true);
+  assert.equal(useMutterIdle({ XDG_SESSION_TYPE: 'x11', DISPLAY: ':0', XDG_CURRENT_DESKTOP: 'X-Cinnamon' }), false);
+  assert.deepEqual(idleMonitorArgs(MUFFIN), [
+    'call', '--session', '--dest', 'org.cinnamon.Muffin.IdleMonitor', '--object-path', '/org/cinnamon/Muffin/IdleMonitor/Core',
+    '--method', 'org.cinnamon.Muffin.IdleMonitor.GetIdletime',
+  ]);
+  const asked: string[][] = [];
+  const s = new IdleTimeSource({
+    log, electronIdleSeconds: () => 0, mutter: true, service: MUFFIN, now: () => 0,
+    run: async (_c, a) => (asked.push([...a]), { ok: true, stdout: '(uint64 70000,)' }),
+  });
+  s.seconds();
+  await tick();
+  assert.equal(asked[0][3], 'org.cinnamon.Muffin.IdleMonitor');
+  assert.equal(s.seconds(), 70);
 });
 
 test('without Mutter the value is Electron\'s, never negative or NaN', () => {

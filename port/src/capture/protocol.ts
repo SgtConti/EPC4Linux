@@ -4,7 +4,9 @@
 //
 // Every start carries a session number allocated by main. The page tags its frames and status with it,
 // so main can drop anything that belongs to a start it has since stopped or superseded.
-// Follow-audio does not use this page: Chromium cannot record a sink monitor (src/main/audio-monitor.ts).
+// Follow-audio on Linux does not use this page: Chromium cannot record a sink monitor (src/main/audio-monitor.ts).
+// The Windows build records the system output through Chromium's WASAPI loopback instead (startAudio, in a window
+// of its own, src/main/loopback-audio.ts).
 //
 // The frame-interval rules below are pure and shared by main (the clamp of every command) and the page
 // (the frame rate asked of the screen source, and the spacing of the frames it samples).
@@ -61,6 +63,15 @@ export interface SetVideoIntervalCommand {
   intervalMs: number;
 }
 
+/** Windows build: record the default output device's loopback stream (getDisplayMedia answered with audio 'loopback'). */
+export interface StartAudioCommand {
+  session: number;
+  /** The AudioContext's rate (48000: the rate audio-level.ts expects). */
+  sampleRate: number;
+  /** Samples per message: the ScriptProcessor buffer (2048, AUDIO_FFT_SIZE). */
+  bufferSize: number;
+}
+
 export interface CapturePageApi {
   /**
    * Stops the current stream, then opens the screen. Resolves false when the capture is unavailable or
@@ -76,15 +87,28 @@ export interface CapturePageApi {
    * new interval when its stream is up. Resolves false when `session` is not the current one.
    */
   setVideoInterval(cmd: SetVideoIntervalCommand): Promise<boolean>;
+  /**
+   * Opens the loopback stream (its video track is stopped at once) and posts the mono mean of every `bufferSize`
+   * samples. Resolves false when there is no loopback audio or a later start/stopAudio superseded this one.
+   */
+  startAudio(cmd: StartAudioCommand): Promise<boolean>;
+  stopAudio(): void;
 }
 
 /** What the capture preload exposes to the page as window.evniaCaptureBridge. */
 export interface CaptureBridge {
   frame(session: number, data: Uint8ClampedArray, width: number, height: number, timestamp: number): void;
+  /** Windows build: one buffer of mono loopback samples. */
+  audio(session: number, samples: Float32Array): void;
   status(session: number, kind: CaptureStatusKind, detail: string): void;
 }
 
-export type CaptureStatusKind = 'video-started' | 'video-error' | 'video-ended' | 'video-retuned';
+export type CaptureStatusKind = 'video-started' | 'video-error' | 'video-ended' | 'video-retuned' | 'audio-started' | 'audio-error' | 'audio-ended';
+
+export interface AudioPayload {
+  session: number;
+  samples: Float32Array;
+}
 
 export interface FramePayload {
   session: number;

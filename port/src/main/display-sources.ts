@@ -4,13 +4,14 @@
 //   a. Mutter  `gdbus call … org.gnome.Mutter.DisplayConfig.GetCurrentState` (GNOME, Wayland and X11): the
 //              monitor's `is-current` mode (width, height, refresh_rate) and the transform of the logical
 //              monitor that contains it; monitors are matched by their spec (connector, vendor, product,
-//              serial).
+//              serial). On Cinnamon the same call goes to Muffin (org.cinnamon.Muffin.DisplayConfig, a fork
+//              of Mutter with the same reply); the source is still named "mutter".
 //   b. XRandR  `xrandr --current --verbose` (X11): the output's `*current` mode (dot clock, h/v totals,
 //              Interlace/DoubleScan) and rotation, matched by the output's EDID property. `--current` reads the
 //              server's state without re-probing the outputs (no DDC traffic, no flicker).
 //   c. libdrm  drm-modes.ts, only when neither a nor b answered (a D-Bus-less or CLI-less session): the CRTC
 //              mode of the connector named by the backend, orientation "0°".
-// Session order: Wayland → a; X11 → b, then a on GNOME. When no source is available at all (no D-Bus, no
+// Session order: Wayland → a; X11 → b, then a on GNOME and Cinnamon. When no source is available at all (no D-Bus, no
 // xrandr, no readable /dev/dri) the Electron screen API is the last resort (deviation: §3.5 has no such
 // source; it only answers when the display is unambiguous). A source that answers but does not list the
 // monitor, or lists it without a current mode (disabled output), gives null: the backend then keeps ""
@@ -24,7 +25,7 @@
 
 import type { DiscoveredMonitor, DisplayModeInfo, Logger } from '../backend/types.ts';
 import type { CommandRunner } from './child-process.ts';
-import { isGnomeSession, MUTTER_DISPLAY_CONFIG } from './display-watch.ts';
+import { displayConfigName, displayConfigPath, MUTTER, type MutterService, mutterServiceFor } from './display-watch.ts';
 import {
   type DisplayLike,
   exactRefreshHz,
@@ -41,16 +42,20 @@ import { type GVariantValue, parseGVariant } from './gvariant.ts';
 
 // ───────────────────────────── a. Mutter ─────────────────────────────
 
-export const MUTTER_GET_CURRENT_STATE_ARGS: readonly string[] = Object.freeze([
-  'call',
-  '--session',
-  '--dest',
-  MUTTER_DISPLAY_CONFIG,
-  '--object-path',
-  '/org/gnome/Mutter/DisplayConfig',
-  '--method',
-  `${MUTTER_DISPLAY_CONFIG}.GetCurrentState`,
-]);
+export function getCurrentStateArgs(service: MutterService): readonly string[] {
+  return Object.freeze([
+    'call',
+    '--session',
+    '--dest',
+    displayConfigName(service),
+    '--object-path',
+    displayConfigPath(service),
+    '--method',
+    `${displayConfigName(service)}.GetCurrentState`,
+  ]);
+}
+
+export const MUTTER_GET_CURRENT_STATE_ARGS = getCurrentStateArgs(MUTTER);
 
 function list(v: GVariantValue | undefined): GVariantValue[] {
   return Array.isArray(v) ? v : [];
@@ -207,15 +212,17 @@ interface Snapshot {
 
 /** The CLI sources of a session, in lookup order (§3.5 step 1). */
 export function cliSourcesFor(env: NodeJS.ProcessEnv): CliSource[] {
-  const gnome = isGnomeSession(env);
-  if (isWaylandSession(env)) return gnome ? ['mutter'] : [];
-  if (!env.DISPLAY) return gnome ? ['mutter'] : [];
-  return gnome ? ['xrandr', 'mutter'] : ['xrandr'];
+  const mutter = mutterServiceFor(env) !== null;
+  if (isWaylandSession(env)) return mutter ? ['mutter'] : [];
+  if (!env.DISPLAY) return mutter ? ['mutter'] : [];
+  return mutter ? ['xrandr', 'mutter'] : ['xrandr'];
 }
 
 export class DisplayModeProvider {
   readonly #o: DisplayModeProviderOptions;
   readonly #sources: CliSource[];
+  /** Where the "mutter" source asks: Mutter (GNOME) or Muffin (Cinnamon). */
+  readonly #mutterArgs: readonly string[];
   readonly #now: () => number;
   #state: Snapshot | null = null;
   #running: Promise<void> | null = null;
@@ -229,7 +236,9 @@ export class DisplayModeProvider {
 
   constructor(o: DisplayModeProviderOptions) {
     this.#o = o;
-    this.#sources = cliSourcesFor(o.env ?? process.env);
+    const env = o.env ?? process.env;
+    this.#sources = cliSourcesFor(env);
+    this.#mutterArgs = getCurrentStateArgs(mutterServiceFor(env) ?? MUTTER);
     this.#now = o.now ?? Date.now;
   }
 
@@ -350,7 +359,7 @@ export class DisplayModeProvider {
   async #query(source: CliSource): Promise<ModeSnapshot[] | null> {
     const [command, args, parse] =
       source === 'mutter'
-        ? (['gdbus', MUTTER_GET_CURRENT_STATE_ARGS, parseMutterState] as const)
+        ? (['gdbus', this.#mutterArgs, parseMutterState] as const)
         : (['xrandr', XRANDR_ARGS, parseXrandrVerbose] as const);
     const r = await this.#o.run(command, args);
     if (!r.ok) {

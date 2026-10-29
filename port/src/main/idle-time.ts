@@ -7,7 +7,8 @@
 // lights would never go off. There the source is Mutter's own idle monitor as well:
 //   gdbus call --session --dest org.gnome.Mutter.IdleMonitor --object-path /org/gnome/Mutter/IdleMonitor/Core
 //              --method org.gnome.Mutter.IdleMonitor.GetIdletime            → (uint64 <ms>,)
-// and the answer is the larger of the two.
+// and the answer is the larger of the two. Cinnamon on Wayland is the same case: its compositor Muffin, a
+// fork of Mutter, answers the same call as org.cinnamon.Muffin.IdleMonitor at /org/cinnamon/Muffin/IdleMonitor/Core.
 //
 // getIdleSeconds() is synchronous and called every second, so Mutter is polled in the background and only
 // as often as the decision needs: the backend's shortest threshold is one minute
@@ -19,20 +20,24 @@
 
 import type { Logger } from '../backend/types.ts';
 import type { CommandRunner } from './child-process.ts';
-import { isGnomeSession } from './display-watch.ts';
+import { MUTTER, type MutterService, mutterServiceFor } from './display-watch.ts';
 import { isWaylandSession } from './foreground-app.ts';
 import { parseGVariant } from './gvariant.ts';
 
-export const MUTTER_IDLE_ARGS: readonly string[] = Object.freeze([
-  'call',
-  '--session',
-  '--dest',
-  'org.gnome.Mutter.IdleMonitor',
-  '--object-path',
-  '/org/gnome/Mutter/IdleMonitor/Core',
-  '--method',
-  'org.gnome.Mutter.IdleMonitor.GetIdletime',
-]);
+export function idleMonitorArgs(service: MutterService): readonly string[] {
+  return Object.freeze([
+    'call',
+    '--session',
+    '--dest',
+    `${service.bus}.IdleMonitor`,
+    '--object-path',
+    `${service.path}/IdleMonitor/Core`,
+    '--method',
+    `${service.bus}.IdleMonitor.GetIdletime`,
+  ]);
+}
+
+export const MUTTER_IDLE_ARGS = idleMonitorArgs(MUTTER);
 
 /** From this idle time on, Mutter is polled every IDLE_FAST_POLL_MS (below the backend's 60 s minimum). */
 export const IDLE_NEAR_THRESHOLD_MS = 55_000;
@@ -48,9 +53,9 @@ export function parseIdletime(reply: string): number {
   return ms;
 }
 
-/** Whether Mutter's idle monitor is needed: GNOME on Wayland. */
+/** Whether Mutter's idle monitor is needed: GNOME or Cinnamon (Muffin) on Wayland. */
 export function useMutterIdle(env: NodeJS.ProcessEnv): boolean {
-  return isWaylandSession(env) && isGnomeSession(env);
+  return isWaylandSession(env) && mutterServiceFor(env) !== null;
 }
 
 export interface IdleTimeOptions {
@@ -59,6 +64,8 @@ export interface IdleTimeOptions {
   electronIdleSeconds: () => number;
   /** Also ask Mutter (useMutterIdle). */
   mutter: boolean;
+  /** Which idle monitor: Mutter (default) or Muffin (mutterServiceFor). */
+  service?: MutterService;
   run: CommandRunner;
   now?: () => number;
 }
@@ -67,6 +74,8 @@ export class IdleTimeSource {
   readonly #o: IdleTimeOptions;
   readonly #now: () => number;
   #mutter: boolean;
+  readonly #name: string;
+  readonly #args: readonly string[];
   #last: { ms: number; at: number } | null = null;
   #nextPollAt = 0;
   #inflight = false;
@@ -75,6 +84,8 @@ export class IdleTimeSource {
     this.#o = o;
     this.#now = o.now ?? Date.now;
     this.#mutter = o.mutter;
+    this.#name = (o.service ?? MUTTER).name;
+    this.#args = idleMonitorArgs(o.service ?? MUTTER);
   }
 
   /** Whether Mutter is (still) consulted. */
@@ -102,12 +113,12 @@ export class IdleTimeSource {
     const at = this.#now();
     if (this.#inflight || at < this.#nextPollAt) return;
     this.#inflight = true;
-    void this.#o.run('gdbus', MUTTER_IDLE_ARGS, { timeoutMs: 2000 }).then((r) => {
+    void this.#o.run('gdbus', this.#args, { timeoutMs: 2000 }).then((r) => {
       this.#inflight = false;
       if (!r.ok) {
         if (r.error === 'ENOENT' || /ServiceUnknown|UnknownMethod|UnknownObject|No such interface/i.test(r.error ?? '')) {
           this.#mutter = false;
-          this.#o.log.info(`Mutter idle monitor unavailable (${r.error}); idle time from Electron only`);
+          this.#o.log.info(`${this.#name} idle monitor unavailable (${r.error}); idle time from Electron only`);
         } else this.#nextPollAt = at + IDLE_RETRY_MS;
         return;
       }
@@ -116,7 +127,7 @@ export class IdleTimeSource {
         ms = parseIdletime(r.stdout);
       } catch (e) {
         this.#nextPollAt = at + IDLE_RETRY_MS;
-        this.#o.log.warn(`Mutter idle monitor: ${(e as Error).message}`);
+        this.#o.log.warn(`${this.#name} idle monitor: ${(e as Error).message}`);
         return;
       }
       // `at` is when the call was made: the extrapolation then never underestimates.

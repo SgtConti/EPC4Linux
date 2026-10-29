@@ -10,11 +10,17 @@
 //            Windows; /tmp is shared on Linux, so the per-user runtime directory takes its place
 //            (os.tmpdir() only when XDG_RUNTIME_DIR is unset) and the flag must be a regular file
 //            owned by the user (01 port plan 10).
+// Windows build: %APPDATA%\evnia-offline and %APPDATA%\EvniaServe-offline (WINDOWS_USER_DATA_NAME), the debug
+//            flag %TEMP%\evnia-offline-debug-open.tmp. The vendor's own installation keeps %APPDATA%\evnia and
+//            %APPDATA%\EvniaServe: sharing them would share Chromium's profile and electron-store file between two
+//            different apps, and Electron's single-instance lock (keyed by userData) would hand our launch to the
+//            vendor's window.
 
 import { existsSync, lstatSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { xdgDataDirs } from '../backend/theme/desktop-entry.ts';
+import { serveDataName } from '../backend/theme/paths.ts';
 import { versionToInt } from './monitor-info.ts';
 import { VENDOR_APP_VERSION } from './shared/store-schema.ts';
 
@@ -42,8 +48,14 @@ export interface AppPaths {
 }
 
 export const USER_DATA_NAME = 'evnia';
-export const SERVE_DATA_NAME = 'EvniaServe';
 export const DEBUG_FLAG_NAME = `${USER_DATA_NAME}-debug-open.tmp`;
+/** The Windows build's userData name (see the header; backend theme/paths.ts WINDOWS_SERVE_DATA_NAME for EvniaServe). */
+export const WINDOWS_USER_DATA_NAME = 'evnia-offline';
+
+/** Electron's userData directory name on this platform: `evnia` like the vendor's, `evnia-offline` on Windows. */
+export function userDataName(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? WINDOWS_USER_DATA_NAME : USER_DATA_NAME;
+}
 
 /**
  * The port's desktop entry (packaging/deb/evnia-precision-center.desktop; the same name as the backend's
@@ -67,17 +79,18 @@ export function selfDesktopFile(env: NodeJS.ProcessEnv = process.env, exists: (p
   return INSTALLED_DESKTOP_FILE;
 }
 
-/** Per-user temporary directory for the debug flag: $XDG_RUNTIME_DIR, else os.tmpdir(). */
-export function userRuntimeDir(env: NodeJS.ProcessEnv = process.env): string {
+/** Per-user temporary directory for the debug flag: $XDG_RUNTIME_DIR, else os.tmpdir() (always %TEMP% on Windows). */
+export function userRuntimeDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
   const dir = env.XDG_RUNTIME_DIR;
-  return dir && isAbsolute(dir) ? dir : tmpdir();
+  return platform !== 'win32' && dir && isAbsolute(dir) ? dir : tmpdir();
 }
 
-export function resolveAppPaths(appRoot: string, appData: string, runtimeDir: string): AppPaths {
+export function resolveAppPaths(appRoot: string, appData: string, runtimeDir: string, platform: NodeJS.Platform = process.platform): AppPaths {
   const resourcesDir = join(appRoot, 'resources');
   const vendorUiDir = join(appRoot, 'vendor-ui');
-  const userData = join(appData, USER_DATA_NAME);
-  const serveDataDir = join(appData, SERVE_DATA_NAME);
+  const userDataDir = userDataName(platform);
+  const userData = join(appData, userDataDir);
+  const serveDataDir = join(appData, serveDataName(platform));
   return {
     appRoot,
     resourcesDir,
@@ -93,8 +106,8 @@ export function resolveAppPaths(appRoot: string, appData: string, runtimeDir: st
     backendLogsDir: join(serveDataDir, 'logs'),
     imageCacheDir: join(userData, 'ImageCache'),
     patchPath: join(userData, 'patch', `RES_PCenter_${versionToInt(VENDOR_APP_VERSION)}`),
-    debugFlag: join(runtimeDir, DEBUG_FLAG_NAME),
-    firstRunMarker: join(userData, `${USER_DATA_NAME}-first-run`),
+    debugFlag: join(runtimeDir, `${userDataDir}-debug-open.tmp`),
+    firstRunMarker: join(userData, `${userDataDir}-first-run`),
     bundledMonitorInfo: join(resourcesDir, 'MonitorInfo.json'),
     userMonitorInfo: join(userData, 'MonitorInfo.json'),
   };

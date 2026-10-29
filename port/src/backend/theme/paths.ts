@@ -18,18 +18,31 @@ export const ICON_DIR_NAME = 'Icon';
 export const USER_THEME = 'User';
 export const DEFAULT_PROFILE = 'Default';
 export const SERVE_DATA_NAME = 'EvniaServe';
+/**
+ * The Windows build's `%APPDATA%\EvniaServe-offline` (and `%TEMP%\EvniaServe-offline`): the vendor's own installation
+ * keeps using `%APPDATA%\EvniaServe`, so the two apps never share or rewrite each other's state. The files inside have
+ * the same layout and format, so profiles can still be copied across (main/paths.ts WINDOWS_USER_DATA_NAME).
+ */
+export const WINDOWS_SERVE_DATA_NAME = 'EvniaServe-offline';
+
+/** The backend data directory's name on this platform (Electron's appData holds it). */
+export function serveDataName(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? WINDOWS_SERVE_DATA_NAME : SERVE_DATA_NAME;
+}
 
 /**
  * PathBase.PATH_APP_TEMP on Linux (20-theme §10.1): `$XDG_RUNTIME_DIR/EvniaServe` (the per-user runtime
  * directory, mode 0700 by the XDG spec), else `<os.tmpdir()>/EvniaServe-<uid>`. The vendor used
  * `%TEMP%\EvniaServe`, which is per user on Windows; a single shared `/tmp/EvniaServe` would belong to
  * whichever user created it first, so every other user would get no app icons (ensurePrivateDir refuses
- * a foreign directory) and any local user could pre-create it to disable them.
+ * a foreign directory) and any local user could pre-create it to disable them. On Windows `%TEMP%` is per user,
+ * so the Windows build uses `%TEMP%\EvniaServe-offline`, like the vendor's path under the build's own name.
  *
  * Integration: the main process must serve the same directory through `local:` (main/index.ts
  * `privateRoots`), so it should call this function instead of hard-coding a path.
  */
-export function defaultAppTempDir(env: NodeJS.ProcessEnv = process.env): string {
+export function defaultAppTempDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') return join(tmpdir(), WINDOWS_SERVE_DATA_NAME);
   const runtime = env.XDG_RUNTIME_DIR;
   if (runtime && isAbsolute(runtime)) return join(runtime, SERVE_DATA_NAME);
   let uid: number | string;

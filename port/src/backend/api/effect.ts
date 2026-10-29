@@ -10,7 +10,9 @@
 // The global functions (no device argument):
 //   Effect_CheckDynamicLightingEnabled  Tag -1: the vendor's "registry value absent" answer; the Ambiglow page
 //                                       then stops polling and hides the Windows Dynamic Lighting hint (09 §12).
-//   Effect_OpenDynamicLightingSetting   Tag null, nothing opened (ms-settings: has no Linux counterpart).
+//                                       The Windows build answers the registry value (HostServices.getDynamicLightingEnabled).
+//   Effect_OpenDynamicLightingSetting   Tag null, nothing opened (ms-settings: has no Linux counterpart); the Windows
+//                                       build opens the settings page (HostServices.openDynamicLightingSettings).
 //   Effect_GetColorData / SetSelfColors Config/color.data (ambiglow/color-data.ts).
 //   AmbiScape_EnableFollowVideo         Tag null, no-op: AmbiScape smart bulbs (Matter/LAN) are removed from the
 //                                       port (ARCHITECTURE.md scope). The vendor also switched the screen-capture
@@ -49,8 +51,13 @@ export const effectApi: ApiModule = (registry, services) => {
   registry.register('AmbiScape_EnableFollowVideo', ['bool', 'int'], () => succ());
 
   // #79-#82: global functions.
-  registry.register('Effect_CheckDynamicLightingEnabled', [], () => succ(DYNAMIC_LIGHTING_UNAVAILABLE));
-  registry.register('Effect_OpenDynamicLightingSetting', [], () => succ());
+  registry.register('Effect_CheckDynamicLightingEnabled', [], async () =>
+    succ(services.host.getDynamicLightingEnabled ? await services.host.getDynamicLightingEnabled() : DYNAMIC_LIGHTING_UNAVAILABLE),
+  );
+  registry.register('Effect_OpenDynamicLightingSetting', [], () => {
+    services.host.openDynamicLightingSettings?.();
+    return succ();
+  });
   registry.register('Effect_GetColorData', [], () => engine().getColorData());
   registry.register('Effect_SetSelfColors', ['string'], ([colors]) => engine().setSelfColors(str(colors)));
 

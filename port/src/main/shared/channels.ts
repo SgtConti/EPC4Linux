@@ -157,6 +157,8 @@ export const INTERNAL_CHANNELS = {
   /** capture window → main (src/capture/protocol.ts). */
   captureFrame: 'evnia:capture-frame',
   captureStatus: 'evnia:capture-status',
+  /** audio capture window → main: loopback samples (Windows build, src/main/loopback-audio.ts). */
+  captureAudio: 'evnia:capture-audio',
 } as const;
 
 /** window.__EVNIA__.experimental.get(): the port's opt-in experiments (config.json linuxExperimental). */

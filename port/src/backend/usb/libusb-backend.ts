@@ -20,6 +20,14 @@
 //    Handles opened on the same device therefore share one reference-counted record: the libusb
 //    handle is closed when the last of them closes, and their transfers share one FIFO lock, so a
 //    close never meets a transfer in flight ("Can't close device with a pending request").
+//  - Windows build: libusb drives the two functions through their WinUSB driver (the vendor's own binding,
+//    08 §4.1, 09 §3.3; libusb claims the WinUSB interface for the control transfers itself). There is no sysfs, so
+//    string descriptors stay unknown, and libusb has no hotplug there: node-usb would poll the whole device list
+//    every 500 ms. The 'notified' hotplug mode compares the list when the host reports an OS device change
+//    (deviceListChanged(): WM_DEVICECHANGE in main), using node-usb's one-Device-per-libusb_device identity, and
+//    again every 15 s: libusb leaves out a device whose descriptors it cannot read at that moment (an ENE that does
+//    not answer yet), and when that device answers again Windows reports no device change, so without the recheck
+//    it would stay missing until the next replug.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -95,11 +103,25 @@ export interface LibusbBackendOptions {
   log: Logger;
   /** Loads the `usb` module; tests inject a fake. Default: {@link loadUsbModule}. */
   load?: () => Promise<LegacyUsbModule>;
-  /** sysfs USB device directory for string descriptors; null disables the lookup. */
+  /** sysfs USB device directory for string descriptors; null disables the lookup (default: none on Windows). */
   sysfsRoot?: string | null;
   /** Timeout for transfers that do not pass one explicitly. */
   defaultTimeoutMs?: number;
+  /**
+   * Source of attach/detach events: 'libusb' (default) = node-usb's hotplug events; 'notified' = the device list is
+   * compared whenever the host calls deviceListChanged() (the Windows build, see the header).
+   */
+  hotplug?: 'libusb' | 'notified';
+  /** 'notified' mode: the comparison runs this long after the last deviceListChanged() (default 500 ms). */
+  notifiedDebounceMs?: number;
+  /** 'notified' mode: the list is also compared this often without a notification (default 15 s; 0 = never). */
+  notifiedRecheckMs?: number;
 }
+
+/** A burst of OS device notifications (a composite device enumerates its functions one by one) is compared once. */
+export const NOTIFIED_HOTPLUG_DEBOUNCE_MS = 500;
+/** A device libusb could not list at the last comparison is found again within this time (see the header). */
+export const NOTIFIED_HOTPLUG_RECHECK_MS = 15_000;
 
 type ChangeListener = (kind: 'attach' | 'detach', info: UsbDeviceInfoWithClass) => void;
 type Strings = Pick<UsbDeviceInfo, 'serialNumber' | 'product' | 'manufacturer'>;
@@ -135,12 +157,22 @@ export class LibusbBackend implements UsbBackend {
   readonly #strings = new Map<string, Strings>();
   readonly #listeners = new Set<ChangeListener>();
   #hotplug: { usb: LegacyUsbModule; onAttach: (d: LegacyUsbDevice) => void; onDetach: (d: LegacyUsbDevice) => void } | null = null;
+  readonly #hotplugMode: 'libusb' | 'notified';
+  readonly #notifiedDebounceMs: number;
+  readonly #notifiedRecheckMs: number;
+  /** 'notified' mode while subscribed: the devices of the last comparison. */
+  #present: Set<LegacyUsbDevice> | null = null;
+  #notifyTimer: NodeJS.Timeout | null = null;
+  #recheckTimer: NodeJS.Timeout | null = null;
 
   constructor(options: LibusbBackendOptions) {
     this.#log = options.log;
     this.#load = options.load ?? loadUsbModule;
-    this.#sysfsRoot = options.sysfsRoot === undefined ? '/sys/bus/usb/devices' : options.sysfsRoot;
+    this.#sysfsRoot = options.sysfsRoot !== undefined ? options.sysfsRoot : process.platform === 'win32' ? null : '/sys/bus/usb/devices';
     this.#timeoutMs = options.defaultTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
+    this.#hotplugMode = options.hotplug ?? 'libusb';
+    this.#notifiedDebounceMs = options.notifiedDebounceMs ?? NOTIFIED_HOTPLUG_DEBOUNCE_MS;
+    this.#notifiedRecheckMs = options.notifiedRecheckMs ?? NOTIFIED_HOTPLUG_RECHECK_MS;
   }
 
   /** True when libusb is usable. Loads the addon on first call; never throws. */
@@ -211,9 +243,11 @@ export class LibusbBackend implements UsbBackend {
 
   onChange(cb: ChangeListener): () => void {
     this.#listeners.add(cb);
-    void this.#startHotplug();
+    void (this.#hotplugMode === 'notified' ? this.#startNotified() : this.#startHotplug());
     return () => {
-      if (!this.#listeners.delete(cb) || this.#listeners.size > 0 || !this.#hotplug) return;
+      if (!this.#listeners.delete(cb) || this.#listeners.size > 0) return;
+      this.#stopNotified();
+      if (!this.#hotplug) return;
       const { usb, onAttach, onDetach } = this.#hotplug;
       this.#hotplug = null;
       try {
@@ -223,6 +257,71 @@ export class LibusbBackend implements UsbBackend {
         this.#log.debug('removing USB hotplug listeners failed:', e);
       }
     };
+  }
+
+  /**
+   * 'notified' hotplug: the OS reported a device change (WM_DEVICECHANGE). After the debounce the device list is
+   * compared with the last one and the differences are emitted like hotplug events. A no-op in 'libusb' mode and
+   * without subscribers.
+   */
+  deviceListChanged(): void {
+    if (this.#hotplugMode !== 'notified' || this.#listeners.size === 0) return;
+    if (this.#notifyTimer) clearTimeout(this.#notifyTimer);
+    this.#notifyTimer = setTimeout(() => {
+      this.#notifyTimer = null;
+      void this.#compareDeviceList();
+    }, this.#notifiedDebounceMs);
+    this.#notifyTimer.unref?.();
+  }
+
+  async #startNotified(): Promise<void> {
+    const usb = await this.#usb();
+    if (!usb || this.#present || this.#listeners.size === 0) return;
+    try {
+      this.#present = new Set(usb.getDeviceList());
+    } catch (e) {
+      this.#log.warn('USB enumeration failed:', e instanceof Error ? e.message : e);
+      this.#present = new Set();
+    }
+    if (this.#notifiedRecheckMs > 0) {
+      this.#recheckTimer = setInterval(() => {
+        // A notification is pending: its comparison follows anyway.
+        if (!this.#notifyTimer) void this.#compareDeviceList('recheck');
+      }, this.#notifiedRecheckMs);
+      this.#recheckTimer.unref?.();
+    }
+  }
+
+  #stopNotified(): void {
+    if (this.#notifyTimer) clearTimeout(this.#notifyTimer);
+    if (this.#recheckTimer) clearInterval(this.#recheckTimer);
+    this.#notifyTimer = null;
+    this.#recheckTimer = null;
+    this.#present = null;
+  }
+
+  async #compareDeviceList(source: 'notified' | 'recheck' = 'notified'): Promise<void> {
+    const usb = await this.#usb();
+    const before = this.#present;
+    if (!usb || !before) return;
+    let devices: LegacyUsbDevice[];
+    try {
+      devices = usb.getDeviceList();
+    } catch (e) {
+      this.#log.warn('USB enumeration failed:', e instanceof Error ? e.message : e);
+      return;
+    }
+    const now = new Set(devices);
+    this.#present = now;
+    if (source === 'recheck' && (now.size !== before.size || devices.some((d) => !before.has(d)))) {
+      this.#log.info('USB device list changed without a device notification (a device libusb could not list before)');
+    }
+    for (const d of before) {
+      if (now.has(d)) continue;
+      this.#emit('detach', this.#describe(d, 'cached'));
+      this.#strings.delete(enumerationKey(d));
+    }
+    for (const d of now) if (!before.has(d)) this.#emit('attach', this.#describe(d, 'read'));
   }
 
   #usb(): Promise<LegacyUsbModule | null> {

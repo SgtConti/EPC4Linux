@@ -423,3 +423,65 @@ test('hotplug: attach/detach mapped to UsbDeviceInfo; detach keeps cached string
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("notified hotplug (Windows build): the list is compared after deviceListChanged(), never polled, never node-usb's events", async () => {
+  const mod = new FakeLegacyModule();
+  const via = new FakeLegacyDevice(0x2109, 0x8884, 1, 5, [4]);
+  const ene = new FakeLegacyDevice(0x0cf2, 0xa201, 1, 6, [4, 1]);
+  mod.devices.push(via);
+  const backend = new LibusbBackend({ log: quiet, load: async () => mod, sysfsRoot: null, hotplug: 'notified', notifiedDebounceMs: 5, notifiedRecheckMs: 0 });
+  const events: string[] = [];
+  backend.deviceListChanged(); // no subscriber yet: nothing to compare
+  const stop = backend.onChange((kind, info) => events.push(`${kind} ${info.id}`));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(mod.listenerCount('attach') + mod.listenerCount('detach'), 0, 'node-usb hotplug (polling on Windows) is not started');
+  assert.deepEqual(events, [], 'the first list is the baseline');
+
+  mod.devices = [via, ene];
+  backend.deviceListChanged();
+  backend.deviceListChanged(); // a burst of WM_DEVICECHANGE is one comparison
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(events, ['attach usb:1-4.1']);
+
+  mod.devices = [ene];
+  backend.deviceListChanged();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(events, ['attach usb:1-4.1', 'detach usb:1-4']);
+
+  stop();
+  mod.devices = [];
+  backend.deviceListChanged();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(events.length, 2, 'no comparison without subscribers');
+});
+
+test('notified hotplug (Windows build): a device that appears without a notification is found by the recheck', async () => {
+  const mod = new FakeLegacyModule();
+  const via = new FakeLegacyDevice(0x2109, 0x8884, 1, 5, [4]);
+  const ene = new FakeLegacyDevice(0x0cf2, 0xa201, 1, 6, [4, 1]);
+  mod.devices.push(via);
+  const backend = new LibusbBackend({ log: quiet, load: async () => mod, sysfsRoot: null, hotplug: 'notified', notifiedDebounceMs: 5, notifiedRecheckMs: 20 });
+  const events: string[] = [];
+  const stop = backend.onChange((kind, info) => events.push(`${kind} ${info.id}`));
+  await new Promise((r) => setTimeout(r, 10));
+  // libusb could not list the ENE at the baseline; it answers now, and Windows sends no WM_DEVICECHANGE.
+  mod.devices = [via, ene];
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(events, ['attach usb:1-4.1']);
+  stop();
+  mod.devices = [];
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(events, ['attach usb:1-4.1'], 'no recheck without subscribers');
+});
+
+test('the libusb hotplug mode ignores deviceListChanged()', async () => {
+  const { mod, backend } = setup();
+  const events: string[] = [];
+  backend.onChange((kind, info) => events.push(`${kind} ${info.id}`));
+  await new Promise((r) => setTimeout(r, 5));
+  mod.devices = [];
+  backend.deviceListChanged();
+  await new Promise((r) => setTimeout(r, 600));
+  assert.deepEqual(events, []);
+  assert.equal(mod.listenerCount('attach'), 1, "node-usb's events are the source");
+});

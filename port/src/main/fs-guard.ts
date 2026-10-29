@@ -26,6 +26,11 @@
 //           exportFile channel), and `<name>.pcenter` / `<name>.macro` directly in the scratch directory
 //           (the renderer's export temp files, see above).
 // Everything else is refused, and the backend answers with the vendor's own error for that function.
+//
+// Windows build: only drive-letter paths are accepted (C:\…). A UNC path (\\host\share) would make the realpath below
+// open an SMB connection to that host (and hand it the user's NTLM credentials) before any root check, and the \\?\
+// and \\.\ namespaces reach devices and bypass Win32 path parsing; a colon after the drive (an NTFS alternate data
+// stream, "x.pcenter:s") is refused too. path.win32 compares roots ignoring case, like the file system.
 
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -56,8 +61,14 @@ export function isInside(root: string, p: string): boolean {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
 }
 
-function acceptable(p: unknown): p is string {
-  return typeof p === 'string' && p.length > 0 && isAbsolute(p) && !p.includes('\0');
+/** A Windows path this guard may look at: a drive letter, a separator, and no other colon (see the header). */
+export function isPlainDrivePath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) && !p.includes(':', 2);
+}
+
+function acceptable(p: unknown, platform: NodeJS.Platform = process.platform): p is string {
+  if (typeof p !== 'string' || p.length === 0 || !isAbsolute(p) || p.includes('\0')) return false;
+  return platform !== 'win32' || isPlainDrivePath(p);
 }
 
 /** 'file', 'missing', or 'other' (directory, socket, …) for a canonical path. */
@@ -163,6 +174,7 @@ export class PathGuard {
   #inScratch(p: unknown): string | null {
     if (!this.#scratchDir || !acceptable(p)) return null;
     const c = canonicalPath(resolve(p));
-    return dirname(c) === realOrResolved(this.#scratchDir) ? c : null;
+    // relative() is '' for the same directory, ignoring case on Windows like its file system
+    return relative(dirname(c), realOrResolved(this.#scratchDir)) === '' ? c : null;
   }
 }

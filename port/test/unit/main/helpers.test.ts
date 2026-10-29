@@ -10,8 +10,8 @@ import { posix } from 'node:path';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createLogger, silentSink } from '../../../src/backend/core/log.ts';
-import { applyAutostart, autostartDesktopEntry, autostartDir, quoteExecArg } from '../../../src/main/autostart.ts';
-import { pickScreenSource, ScreenGrant } from '../../../src/main/capture-sources.ts';
+import { applyAutostart, autostartCommand, autostartDesktopEntry, autostartDir, LAUNCHER, quoteExecArg } from '../../../src/main/autostart.ts';
+import { pickScreenSource, SCREENCAST_PORTAL_ARGS, screenCastPortalProblem, screenCastPortalState, ScreenGrant } from '../../../src/main/capture-sources.ts';
 import {
   appPickerDialogOptions,
   isAppPickerRequest,
@@ -19,7 +19,7 @@ import {
   sanitizeSaveDialogOptions,
   withSaveExtension,
 } from '../../../src/main/dialog-options.ts';
-import { isDisplayUevent, isGnomeSession, isMonitorsChangedSignal, LineWatcher, parseUdevMonitorLine } from '../../../src/main/display-watch.ts';
+import { isDisplayUevent, isGnomeSession, isMonitorsChangedSignal, LineWatcher, MUFFIN, MUTTER, mutterServiceFor, parseUdevMonitorLine } from '../../../src/main/display-watch.ts';
 import { flatpakAppIdFromCgroup, isWaylandSession, parseActiveWindow, parseWmClass, parseWmPid } from '../../../src/main/foreground-app.ts';
 import { BACKEND_LOG_NAMING, cleanupOldLogs, createFileSink, formatLogLine, MAIN_LOG_NAMING } from '../../../src/main/logfile.ts';
 import { INSTALLED_DESKTOP_FILE, resolveAppPaths, SELF_DESKTOP_FILE, selfDesktopFile, userRuntimeDir } from '../../../src/main/paths.ts';
@@ -87,6 +87,9 @@ test('XDG autostart entry mirrors the vendor login item (--openAsHidden when min
   assert.equal(quoteExecArg('100%'), '100%%');
   assert.equal(quoteExecArg('a"b$c'), '"a\\"b\\$c"');
   assert.equal(autostartDir({ XDG_CONFIG_HOME: '/x/cfg' }), '/x/cfg/autostart');
+  // The packaged launcher when present (it picks XWayland on Cinnamon Wayland), else the executable.
+  assert.deepEqual(autostartCommand('/opt/e/e', (p) => p === LAUNCHER), ['/usr/bin/evnia-precision-center']);
+  assert.deepEqual(autostartCommand('/opt/e/e', () => false), ['/opt/e/e']);
   const dir = mkdtempSync(join(tmpdir(), 'evnia-autostart-'));
   try {
     applyAutostart({ enabled: true, minimized: false, command: ['/usr/bin/evnia-precision-center'], dir, log });
@@ -136,6 +139,18 @@ test('foreground app parsing (xprop) and session detection', () => {
   assert.equal(isWaylandSession({ XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }), false);
   assert.equal(isWaylandSession({ WAYLAND_DISPLAY: 'wayland-0' }), true);
   assert.equal(isWaylandSession({ DISPLAY: ':0' }), false);
+});
+
+test('ScreenCast portal check: a desktop without a ScreenCast backend is named, other failures defer to Chromium', () => {
+  assert.equal(screenCastPortalState({ ok: true, stdout: '(<uint32 5>,)' }), 'available');
+  const missing = screenCastPortalState({ ok: false, stdout: '', error: 'Error: GDBus.Error:org.freedesktop.DBus.Error.InvalidArgs: No such interface “org.freedesktop.portal.ScreenCast”' });
+  assert.equal(missing, 'missing');
+  assert.equal(screenCastPortalState({ ok: false, stdout: '', error: 'Error: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable' }), 'no-portal');
+  assert.equal(screenCastPortalState({ ok: false, stdout: '', error: 'ENOENT' }), 'unknown');
+  assert.match(screenCastPortalProblem(missing, 'X-Cinnamon') ?? '', /X-Cinnamon Wayland session provides ScreenCast.*X11 session/);
+  assert.equal(screenCastPortalProblem('unknown', 'X-Cinnamon'), null);
+  assert.equal(screenCastPortalProblem('available', undefined), null);
+  assert.deepEqual(SCREENCAST_PORTAL_ARGS.slice(-3), ['org.freedesktop.DBus.Properties.Get', 'org.freedesktop.portal.ScreenCast', 'version']);
 });
 
 test('capture source selection: the primary screen', () => {
@@ -188,6 +203,12 @@ test('display watchers: udev drm/i2c-dev events and Mutter MonitorsChanged (20-c
   assert.equal(isMonitorsChangedSignal('The name org.gnome.Mutter.DisplayConfig is owned by :1.20'), false);
   assert.equal(isGnomeSession({ XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' }), true);
   assert.equal(isGnomeSession({ XDG_CURRENT_DESKTOP: 'KDE' }), false);
+  // Cinnamon: Muffin's DisplayConfig, a fork of Mutter's
+  assert.equal(isMonitorsChangedSignal('/org/cinnamon/Muffin/DisplayConfig: org.cinnamon.Muffin.DisplayConfig.MonitorsChanged ()', MUFFIN), true);
+  assert.equal(isMonitorsChangedSignal('/org/cinnamon/Muffin/DisplayConfig: org.cinnamon.Muffin.DisplayConfig.MonitorsChanged ()'), false, 'not Mutter');
+  assert.equal(mutterServiceFor({ XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' }), MUTTER);
+  assert.equal(mutterServiceFor({ XDG_CURRENT_DESKTOP: 'X-Cinnamon' }), MUFFIN);
+  assert.equal(mutterServiceFor({ XDG_CURRENT_DESKTOP: 'KDE' }), null);
 });
 
 test('display watchers: a missing tool degrades to a log line', async () => {

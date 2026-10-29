@@ -14,6 +14,49 @@
 // shows the dialog as before. A grant is dropped when a start that used it fails and when the stream ends
 // (the user stopped sharing from GNOME's indicator), so the next start asks afresh. Persisting across app
 // runs (persist_mode 2) is not reachable: Electron exposes neither the persist mode nor the token.
+//
+// ScreenCast portal check (Wayland): not every desktop's portal backend implements ScreenCast (Cinnamon 6.4
+// on Wayland: xapp and gtk only). Chromium then only reports "Failed to get sources" and the page
+// "Invalid capture constraints", so before a start the portal is asked for its ScreenCast version:
+//   gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop
+//              --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.ScreenCast version
+// "No such interface" (no backend provides it) and an unowned portal name fail the start with a message that
+// says so; any other failure (no gdbus, a timeout) leaves the decision to Chromium.
+
+import type { CommandResult } from './child-process.ts';
+
+export const SCREENCAST_PORTAL_ARGS: readonly string[] = Object.freeze([
+  'call',
+  '--session',
+  '--dest',
+  'org.freedesktop.portal.Desktop',
+  '--object-path',
+  '/org/freedesktop/portal/desktop',
+  '--method',
+  'org.freedesktop.DBus.Properties.Get',
+  'org.freedesktop.portal.ScreenCast',
+  'version',
+]);
+
+/** available: capture can ask the portal; missing: no ScreenCast backend; no-portal: xdg-desktop-portal is not running. */
+export type ScreenCastPortalState = 'available' | 'missing' | 'no-portal' | 'unknown';
+
+export function screenCastPortalState(r: CommandResult): ScreenCastPortalState {
+  if (r.ok) return 'available';
+  const why = r.error ?? '';
+  if (/No such interface/i.test(why)) return 'missing';
+  if (/ServiceUnknown|NameHasNoOwner/i.test(why)) return 'no-portal';
+  return 'unknown';
+}
+
+/** The warning for a state that stops capture, or null. */
+export function screenCastPortalProblem(state: ScreenCastPortalState, desktop: string | undefined): string | null {
+  const on = desktop ? ` on this ${desktop} Wayland session` : ' on this Wayland session';
+  if (state === 'missing')
+    return `Screen capture unavailable: no xdg-desktop-portal backend${on} provides ScreenCast, so Follow Video and Ambiglow get no frames. Use an X11 session, or a desktop whose portal implements ScreenCast (GNOME, KDE, wlroots)`;
+  if (state === 'no-portal') return `Screen capture unavailable: xdg-desktop-portal is not running${on}, so Follow Video and Ambiglow get no frames`;
+  return null;
+}
 
 export interface ScreenSourceLike {
   id: string;

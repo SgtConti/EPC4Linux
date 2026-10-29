@@ -12,7 +12,11 @@
 // which goes through the xdg-desktop-portal ScreenCast dialog (PipeWire). `useSystemPicker` is set
 // for platforms where Electron supports it; on Linux the portal is the system picker. Once the user
 // granted a screen, later requests of this run are answered with that source again, so the portal can
-// restore the session without a new dialog (capture-sources.ts ScreenGrant).
+// restore the session without a new dialog (capture-sources.ts ScreenGrant). A desktop whose portal has no
+// ScreenCast backend fails the start before a window opens, with a warning that names the cause
+// (capture-sources.ts "ScreenCast portal check"). On Cinnamon the start uses Cinnamon's own screen recorder instead
+// (cinnamon-recorder.ts), and when that does not start, Cinnamon's screenshot service (screenshot-capture.ts); neither
+// needs a window.
 //
 // Sequencing (capture-slot.ts): stopVideo() or a newer startVideo() cancels a start that is still in
 // flight, and frames of a cancelled or superseded session are dropped. The page applies the same rule
@@ -26,10 +30,11 @@
 // Wayland. Intervals are clamped to 33..10000 ms (protocol.ts clampFrameInterval; High asks for 40 ms). The page
 // samples each source frame as it arrives (src/capture/page.ts).
 //
-// Audio is recorded outside Chromium, which cannot open a sink monitor (audio-monitor.ts).
+// Audio is recorded outside Chromium, which cannot open a sink monitor (audio-monitor.ts). The Windows build records
+// the default output device through Chromium's WASAPI loopback instead, in a hidden window of its own (loopback-audio.ts).
 
 import { pathToFileURL } from 'node:url';
-import { BrowserWindow, desktopCapturer, ipcMain, screen, session, type IpcMainEvent, type Session } from 'electron';
+import { BrowserWindow, desktopCapturer, ipcMain, nativeImage, screen, session, type IpcMainEvent, type Session } from 'electron';
 import type { CaptureFrame, CaptureHost, Logger } from '../backend/types.ts';
 import {
   clampFrameInterval,
@@ -42,9 +47,13 @@ import {
 } from '../capture/protocol.ts';
 import { type AudioMonitorOptions, type LevelCallback, PulseMonitorCapture } from './audio-monitor.ts';
 import { CaptureSlot, withTimeout } from './capture-slot.ts';
-import { pickScreenSource, ScreenGrant } from './capture-sources.ts';
+import type { CommandRunner } from './child-process.ts';
+import { pickScreenSource, SCREENCAST_PORTAL_ARGS, screenCastPortalProblem, screenCastPortalState, ScreenGrant } from './capture-sources.ts';
+import { CinnamonRecorderSource, recorderFramerate } from './cinnamon-recorder.ts';
+import { LoopbackAudioCapture } from './loopback-audio.ts';
 import { hardenWebContents, installNetworkGuard } from './network-guard.ts';
 import type { AppPaths } from './paths.ts';
+import { bgraToRgba, primaryCrop, ScreenshotVideoSource } from './screenshot-capture.ts';
 import { INTERNAL_CHANNELS } from './shared/channels.ts';
 
 export const CAPTURE_PARTITION = 'evnia-capture';
@@ -58,9 +67,28 @@ export interface CaptureHostOptions {
   log: Logger;
   /** Wayland session: capture through the ScreenCast portal (getDisplayMedia). */
   wayland: boolean;
+  /** Wayland: asks the portal for ScreenCast before a start; without it Chromium's own error is all there is. */
+  run?: CommandRunner;
+  /** XDG_CURRENT_DESKTOP, for the ScreenCast warning. */
+  desktop?: string;
+  /**
+   * Cinnamon Wayland: when the portal has no ScreenCast, Cinnamon's screen recorder (cinnamon-recorder.ts), else its
+   * screenshot service (screenshot-capture.ts); their private directories are made in `runtimeDir` ($XDG_RUNTIME_DIR).
+   * Needs `run`.
+   */
+  cinnamonCapture?: { runtimeDir: string };
   /** Overrides for the follow-audio recorder (tests). */
   audio?: Omit<AudioMonitorOptions, 'log'>;
+  /** The Windows build: follow-audio through WASAPI loopback (loopback-audio.ts) instead of parec. */
+  loopbackAudio?: boolean;
   videoStartTimeoutMs?: number;
+}
+
+/** The follow-audio recorder: parec (audio-monitor.ts) or WASAPI loopback (loopback-audio.ts). */
+interface AudioLevelSource {
+  start(onLevel: LevelCallback): Promise<boolean>;
+  stop(): void;
+  dispose?(): void;
 }
 
 type FrameCallback = (f: CaptureFrame) => void;
@@ -78,9 +106,15 @@ export interface CaptureVideoStats {
 export class ElectronCaptureHost implements CaptureHost {
   readonly #o: CaptureHostOptions;
   readonly #video = new CaptureSlot<FrameCallback>();
-  readonly #audio: PulseMonitorCapture;
+  readonly #audio: AudioLevelSource;
   /** Wayland: the screen the user granted in this run. */
   readonly #grant = new ScreenGrant();
+  /** Cinnamon Wayland without a ScreenCast portal: Cinnamon's screen recorder, else null. */
+  readonly #recorder: CinnamonRecorderSource | null;
+  /** …and its screenshot service, when the recorder does not start; else null. */
+  readonly #screenshots: ScreenshotVideoSource | null;
+  /** The Cinnamon capture was announced in the log (once per run). */
+  #cinnamonAnnounced = false;
   #session: Session | null = null;
   #win: BrowserWindow | null = null;
   #opening: Promise<BrowserWindow | null> | null = null;
@@ -88,10 +122,19 @@ export class ElectronCaptureHost implements CaptureHost {
   #interval: { session: number; ms: number } | null = null;
   #starts = 0;
   #retunes = 0;
+  /** The ScreenCast portal answered once: it stays (a backend does not go away while the session lasts). */
+  #portalOk = false;
+  /** The last ScreenCast warning logged, so a repeated start does not log it again. */
+  #portalWarning: string | null = null;
 
   constructor(o: CaptureHostOptions) {
     this.#o = o;
-    this.#audio = new PulseMonitorCapture({ ...o.audio, log: o.log.child('audio') });
+    this.#audio = o.loopbackAudio
+      ? new LoopbackAudioCapture({ paths: o.paths, log: o.log.child('audio') })
+      : new PulseMonitorCapture({ ...o.audio, log: o.log.child('audio') });
+    const cinnamon = o.wayland && o.run && o.cinnamonCapture ? { log: o.log, run: o.run, runtimeDir: o.cinnamonCapture.runtimeDir } : null;
+    this.#recorder = cinnamon ? new CinnamonRecorderSource(cinnamon) : null;
+    this.#screenshots = cinnamon ? new ScreenshotVideoSource({ ...cinnamon, decode: decodeScreenshot }) : null;
     ipcMain.on(INTERNAL_CHANNELS.captureFrame, this.#frame);
     ipcMain.on(INTERNAL_CHANNELS.captureStatus, this.#status);
   }
@@ -114,6 +157,8 @@ export class ElectronCaptureHost implements CaptureHost {
   stopVideo(): void {
     this.#video.stop();
     this.#interval = null;
+    this.#recorder?.stop();
+    this.#screenshots?.stop();
     this.#destroyWindow();
   }
 
@@ -131,6 +176,14 @@ export class ElectronCaptureHost implements CaptureHost {
     wanted.ms = ms;
     this.#retunes++;
     this.#o.log.info(`Screen capture interval ${ms} ms (same session)`);
+    if (this.#recorder?.running === session) {
+      this.#recorder.setInterval(ms);
+      return;
+    }
+    if (this.#screenshots?.running === session) {
+      this.#screenshots.setInterval(ms);
+      return;
+    }
     const win = this.#win;
     if (!win || win.isDestroyed() || this.#opening) return; // the start sends the latest interval
     const cmd: SetVideoIntervalCommand = { session, intervalMs: ms };
@@ -155,11 +208,17 @@ export class ElectronCaptureHost implements CaptureHost {
   dispose(): void {
     this.stopVideo();
     this.stopAudio();
+    this.#audio.dispose?.();
     ipcMain.removeListener(INTERNAL_CHANNELS.captureFrame, this.#frame);
     ipcMain.removeListener(INTERNAL_CHANNELS.captureStatus, this.#status);
   }
 
   async #startVideo(session: number, intervalMs: number): Promise<boolean> {
+    if (this.#o.wayland && !(await this.#screenCastPortal())) {
+      if (!this.#video.isCurrent(session)) return false;
+      return this.#recorder ? this.#startCinnamon(session, intervalMs) : this.#failed(session);
+    }
+    if (!this.#video.isCurrent(session)) return false;
     const win = await this.#window();
     if (!this.#video.isCurrent(session)) return false;
     if (!win) return this.#failed(session);
@@ -180,6 +239,58 @@ export class ElectronCaptureHost implements CaptureHost {
     const ok = await this.#run(win, `window.evniaCapture.startVideo(${JSON.stringify(cmd)})`, false);
     if (!this.#video.isCurrent(session)) return false;
     return ok === true ? true : this.#failed(session);
+  }
+
+  /** The interval `session` wants now (a setVideoInterval may have come during an await), else `fallback`. */
+  #wantedMs(session: number, fallback: number): number {
+    return this.#interval?.session === session ? this.#interval.ms : clampFrameInterval(fallback);
+  }
+
+  /**
+   * The portal cannot capture (Cinnamon Wayland): Cinnamon's screen recorder (cinnamon-recorder.ts), and when that does
+   * not start, Cinnamon's screenshot service (screenshot-capture.ts).
+   */
+  async #startCinnamon(session: number, intervalMs: number): Promise<boolean> {
+    if (!this.#cinnamonAnnounced) {
+      this.#o.log.info("Screen capture: no ScreenCast portal on this Cinnamon Wayland session; Follow Video uses Cinnamon's own screen recorder instead");
+      this.#cinnamonAnnounced = true;
+    }
+    const recorder = this.#recorder!;
+    const ms = this.#wantedMs(session, intervalMs);
+    const ok = await recorder.start(session, ms, (f) => this.#video.sink(session)?.(f));
+    if (!this.#video.isCurrent(session)) {
+      if (recorder.running === session) recorder.stop();
+      return false;
+    }
+    if (!ok) {
+      this.#o.log.info("Screen capture: Cinnamon's screen recorder did not start; using Cinnamon's screenshot service (about 6 frames per second at most)");
+      return this.#startScreenshots(session, intervalMs);
+    }
+    const wanted = this.#wantedMs(session, ms);
+    if (wanted !== ms) recorder.setInterval(wanted);
+    this.#o.log.info(`capture video-started: Cinnamon's screen recorder, a frame every ${wanted} ms (recorder framerate ${recorderFramerate(wanted)})`);
+    return true;
+  }
+
+  /** Cinnamon's recorder did not start: frames from its screenshot service (screenshot-capture.ts). */
+  async #startScreenshots(session: number, intervalMs: number): Promise<boolean> {
+    const shots = this.#screenshots!;
+    const ms = this.#wantedMs(session, intervalMs);
+    const ok = await shots.start(session, ms, (f) => this.#video.sink(session)?.(f));
+    if (!this.#video.isCurrent(session)) {
+      if (shots.running === session) shots.stop();
+      return false;
+    }
+    if (!ok) {
+      this.#o.log.warn(`${this.#portalWarning ?? 'Screen capture unavailable'}; neither Cinnamon's screen recorder nor its screenshot service answered`);
+      this.#video.release(session);
+      return false;
+    }
+    // a setVideoInterval during the first shot
+    const wanted = this.#wantedMs(session, ms);
+    if (wanted !== ms) shots.setInterval(wanted);
+    this.#o.log.info(`capture video-started: Cinnamon screenshots every ${wanted} ms (at most about 6 per second)`);
+    return true;
   }
 
   /** The current start failed: nothing else needs the window, and a reused Wayland grant is dropped. */
@@ -219,6 +330,23 @@ export class ElectronCaptureHost implements CaptureHost {
       this.#destroyWindow();
     }
   };
+
+  /** Whether the portal can be asked for a screen (true when that cannot be determined). */
+  async #screenCastPortal(): Promise<boolean> {
+    if (this.#portalOk || !this.#o.run) return true;
+    const state = screenCastPortalState(await this.#o.run('gdbus', SCREENCAST_PORTAL_ARGS));
+    const problem = screenCastPortalProblem(state, this.#o.desktop);
+    if (!problem) {
+      if (this.#portalWarning) this.#o.log.info('Screen capture: the ScreenCast portal is available again');
+      this.#portalWarning = null;
+      this.#portalOk = state === 'available';
+      return true;
+    }
+    // with the Cinnamon capture the warning is only logged when that fails too (#startScreenshots)
+    if (problem !== this.#portalWarning && !this.#recorder) this.#o.log.warn(problem);
+    this.#portalWarning = problem;
+    return false;
+  }
 
   async #primaryScreenSource(): Promise<string | null> {
     try {
@@ -345,4 +473,20 @@ export class ElectronCaptureHost implements CaptureHost {
     this.#opening = null;
     if (win && !win.isDestroyed()) win.destroy();
   }
+}
+
+/** A whole-stage Cinnamon screenshot as the grid frame of the primary display (screenshot-capture.ts). */
+function decodeScreenshot(file: string): CaptureFrame | null {
+  const image = nativeImage.createFromPath(file);
+  if (image.isEmpty()) return null;
+  const crop = primaryCrop(
+    screen.getAllDisplays().map((d) => d.bounds),
+    screen.getPrimaryDisplay().bounds,
+    image.getSize(),
+  );
+  const grid = (crop ? image.crop(crop) : image).resize({ width: FRAME_WIDTH, height: FRAME_HEIGHT, quality: 'best' });
+  const size = grid.getSize();
+  const bitmap = grid.toBitmap();
+  if (size.width !== FRAME_WIDTH || size.height !== FRAME_HEIGHT || bitmap.length !== FRAME_WIDTH * FRAME_HEIGHT * 4) return null;
+  return { width: FRAME_WIDTH, height: FRAME_HEIGHT, data: bgraToRgba(bitmap), timestamp: Date.now() };
 }

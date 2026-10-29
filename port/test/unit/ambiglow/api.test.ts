@@ -59,3 +59,20 @@ test('ambiglowEngineFor: the real service, a full delegate, or — for a partial
   assert.equal(errors.length, 1);
   assert.match(errors[0].text, /does not implement the Effect_\* engine/);
 });
+
+test('Windows build: Dynamic Lighting comes from the host (registry value), and the settings page opens through it', async () => {
+  const { services } = testServices({});
+  let opened = 0;
+  let state = 1;
+  const host = { ...services.host, getDynamicLightingEnabled: async () => state, openDynamicLightingSettings: () => void opened++ };
+  const dispatcher = new RpcDispatcher(silentLog);
+  effectApi(dispatcher, { ...services, host });
+  const call = async (functionName: string) =>
+    JSON.parse(await dispatcher.dispatch(JSON.stringify({ functionName, requestId: 'x', parms: null }))) as { err_code: number; Tag: unknown };
+  assert.equal((await call('Effect_CheckDynamicLightingEnabled')).Tag, 1);
+  state = 0;
+  assert.equal((await call('Effect_CheckDynamicLightingEnabled')).Tag, 0);
+  const open = await call('Effect_OpenDynamicLightingSetting');
+  assert.equal(open.err_code, 0);
+  assert.equal(opened, 1);
+});

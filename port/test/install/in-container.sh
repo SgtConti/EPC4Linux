@@ -25,7 +25,7 @@ DESKTOP=/usr/share/applications/$PKG.desktop
 RULES=/usr/lib/udev/rules.d/70-$PKG.rules
 MODULES=/usr/lib/modules-load.d/$PKG-i2c.conf
 # The three files of the Electron runtime that stay executable (scripts/package-deb.mjs EXECUTABLES).
-EXECUTABLES=("$APP_DIR/$PKG" "$APP_DIR/chrome-sandbox" "$APP_DIR/chrome_crashpad_handler")
+EXECUTABLES=("$APP_DIR/$PKG" "$APP_DIR/chrome-sandbox" "$APP_DIR/chrome_crashpad_handler" "/usr/bin/$PKG")
 # Electron fuse wire (scripts/lib/fuses.ts): sentinel, version 1, length, one '0'/'1' byte per fuse.
 FUSE_SENTINEL=dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX
 FUSE_RUN_AS_NODE=0 FUSE_NODE_OPTIONS=2 FUSE_NODE_CLI_INSPECT=3 FUSE_FILE_PRIVILEGES=7
@@ -256,9 +256,10 @@ check_files() {
   done < <(dpkg -L "$PKG")
   echo "$n paths checked, $skipped kept off the disk by dpkg path-exclude"
   stat -c '%A %U:%G %n' "$APP_DIR/chrome-sandbox" "${EXECUTABLES[0]}" "${EXECUTABLES[2]}"
-  path=$(readlink /usr/bin/$PKG)
-  echo "/usr/bin/$PKG -> $path"
-  [ "$path" = "$APP_DIR/$PKG" ] || { echo "FAIL /usr/bin/$PKG points to $path"; fail=1; }
+  # /usr/bin/$PKG is the launcher script (XWayland on Cinnamon Wayland); it must exec the app in $APP_DIR.
+  stat -c '%A %U:%G %n' /usr/bin/$PKG
+  [ -f /usr/bin/$PKG ] && [ ! -L /usr/bin/$PKG ] && [ -x /usr/bin/$PKG ] || { echo "FAIL /usr/bin/$PKG is not an executable script"; fail=1; }
+  grep -qx "APP=$APP_DIR/$PKG" /usr/bin/$PKG || { echo "FAIL /usr/bin/$PKG does not start $APP_DIR/$PKG"; fail=1; }
   # No other setuid/setgid file, nothing group- or world-writable anywhere in the package.
   while IFS= read -r path; do
     [ "$path" = "$APP_DIR/chrome-sandbox" ] && continue

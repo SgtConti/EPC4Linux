@@ -226,6 +226,13 @@ export interface HostServices {
   /** Executable path of the foreground app, or null if unknown (Wayland). */
   getForegroundAppPath?(): string | null;
   /**
+   * Windows build: Effect_CheckDynamicLightingEnabled's answer, HKCU\Software\Microsoft\Lighting\AmbientLightingEnabled as
+   * 1/0, or -1 when absent (09 §12). Absent (Linux): the backend answers -1, which hides the page's hint.
+   */
+  getDynamicLightingEnabled?(): Promise<number>;
+  /** Windows build: Effect_OpenDynamicLightingSetting opens the Dynamic Lighting page of Windows Settings. */
+  openDynamicLightingSettings?(): void;
+  /**
    * File-access policy for paths that arrive over RPC (Theme_ImportProfile/ExportProfile/GetProfileDesc/
    * ApplyProfile, Theme_GetDevicesBasicInfo(path, eq), Macro_Import/Export/GetDetail(file)/VerifyFile):
    * false refuses the access, and the function answers with the vendor's own error for that case, so the

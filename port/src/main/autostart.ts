@@ -3,12 +3,15 @@
 // Vendor: app.setLoginItemSettings({openAtLogin: autoStartup, args: [autoStartupMinimize ? "--openAsHidden" : ""]})
 // on every start() and on the setAutoStartUp IPC, packaged builds only. setLoginItemSettings is a
 // no-op on Linux, so the port writes ~/.config/autostart/evnia-precision-center.desktop instead
-// (removed when autostart is off) with the same --openAsHidden semantics.
+// (removed when autostart is off) with the same --openAsHidden semantics. The Windows build uses
+// setLoginItemSettings like the vendor (an HKCU\…\Run value), under a value name of its own (applyWindowsAutostart).
 
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { App } from 'electron';
 import type { Logger } from '../backend/types.ts';
+import { WINDOWS_LOGIN_ITEM_NAME } from './shared/windows-identity.ts';
 
 export const AUTOSTART_FILE = 'evnia-precision-center.desktop';
 export const OPEN_AS_HIDDEN = '--openAsHidden';
@@ -18,6 +21,17 @@ export function quoteExecArg(arg: string): string {
   const escapedPercent = arg.replace(/%/g, '%%');
   if (!/[\s"'\\><~|&;$*?#()`]/.test(escapedPercent) && escapedPercent.length > 0) return escapedPercent;
   return `"${escapedPercent.replace(/(["`$\\])/g, '\\$1')}"`;
+}
+
+/** The package's /usr/bin launcher: it picks XWayland on Cinnamon Wayland (packaging/deb/evnia-precision-center.sh). */
+export const LAUNCHER = '/usr/bin/evnia-precision-center';
+
+/**
+ * argv for the autostart entry: the launcher when installed, so the login start gets the same platform
+ * choice as the menu entry, else the executable itself.
+ */
+export function autostartCommand(execPath: string, launcherExists: (path: string) => boolean = existsSync): string[] {
+  return [launcherExists(LAUNCHER) ? LAUNCHER : execPath];
 }
 
 export function autostartDesktopEntry(command: readonly string[], minimized: boolean): string {
@@ -44,7 +58,7 @@ export function autostartDir(env: NodeJS.ProcessEnv = process.env): string {
 export interface AutostartOptions {
   enabled: boolean;
   minimized: boolean;
-  /** argv that launches the installed app, e.g. [process.execPath]. */
+  /** argv that launches the installed app, from autostartCommand(). */
   command: readonly string[];
   dir: string;
   log: Logger;
@@ -66,5 +80,35 @@ export function applyAutostart(opts: AutostartOptions): void {
     opts.log.info(`Autostart enabled${opts.minimized ? ' (hidden)' : ''}: ${file}`);
   } catch (e) {
     opts.log.error('Cannot update autostart entry', e);
+  }
+}
+
+/**
+ * The Windows build's value under HKCU\Software\Microsoft\Windows\CurrentVersion\Run (Electron's `name`; it would
+ * otherwise be the AppUserModelID). The uninstaller deletes the same value (packaging/win/installer.nsi).
+ */
+export { WINDOWS_LOGIN_ITEM_NAME };
+
+export interface WindowsAutostartOptions {
+  enabled: boolean;
+  minimized: boolean;
+  /** process.execPath: the installed executable. */
+  execPath: string;
+  app: Pick<App, 'setLoginItemSettings'>;
+  log: Logger;
+}
+
+/** The Windows login item: the vendor's setLoginItemSettings call, with no empty argument when not minimized. Never throws. */
+export function applyWindowsAutostart(opts: WindowsAutostartOptions): void {
+  try {
+    opts.app.setLoginItemSettings({
+      openAtLogin: opts.enabled,
+      path: opts.execPath,
+      args: opts.minimized ? [OPEN_AS_HIDDEN] : [],
+      name: WINDOWS_LOGIN_ITEM_NAME,
+    });
+    opts.log.info(opts.enabled ? `Autostart enabled${opts.minimized ? ' (hidden)' : ''}: Run\\${WINDOWS_LOGIN_ITEM_NAME}` : 'Autostart disabled');
+  } catch (e) {
+    opts.log.error('Cannot update the login item', e);
   }
 }

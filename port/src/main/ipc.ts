@@ -203,7 +203,7 @@ export function registerIpcHandlers(h: IpcHost, electron: IpcElectron): void {
   handle('fileSelect', async (e, options) => {
     const win = electron.windowOf(e.sender);
     if (!win) return { path: '', size: 0 };
-    // The application picker (["exe"]) becomes a .desktop chooser (dialog-options.ts). Its pick is only a
+    // The application picker (["exe"]) becomes a .desktop chooser on Linux (dialog-options.ts). Its pick is only a
     // BindAppFilePath for the backend, so it is neither read nor made readable through nodeApi.
     const appPicker = isAppPickerRequest(options);
     try {

@@ -2,7 +2,8 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { describeFuses, FUSE, FUSE_SENTINEL, fuseState, PACKAGED_FUSES, readFuseWire, setFuses } from '../../../scripts/lib/fuses.ts';
@@ -130,6 +131,37 @@ test('maintainer scripts: setuid sandbox, i2c-dev, udev reload/trigger; valid sh
   }
 });
 
+test('launcher: XWayland on Cinnamon Wayland only, never over the caller\'s --ozone-platform', () => {
+  const script = deb('evnia-precision-center.sh');
+  assert.ok(!script.includes('\r'), 'LF line endings');
+  assert.match(script, /^APP=\/opt\/evnia-precision-center\/evnia-precision-center$/m);
+  const dir = mkdtempSync(join(tmpdir(), 'evnia-launcher-'));
+  try {
+    // The same script with APP pointing at a stub that prints its argv.
+    const stub = join(dir, 'app');
+    writeFileSync(stub, '#!/bin/sh\nprintf "%s\\n" "$@"\n');
+    chmodSync(stub, 0o755);
+    const launcher = join(dir, 'launcher');
+    writeFileSync(launcher, script.replace(/^APP=.*$/m, `APP=${stub}`));
+    const run = (env: Record<string, string>, ...args: string[]) => {
+      const r = spawnSync('sh', [launcher, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...env } });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.split('\n').filter(Boolean);
+    };
+    const cinnamonWayland = { XDG_CURRENT_DESKTOP: 'X-Cinnamon', XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' };
+    assert.deepEqual(run(cinnamonWayland, '--openAsHidden'), ['--ozone-platform=x11', '--openAsHidden']);
+    assert.deepEqual(run({ ...cinnamonWayland, XDG_SESSION_TYPE: '' }), ['--ozone-platform=x11'], 'WAYLAND_DISPLAY alone');
+    assert.deepEqual(run(cinnamonWayland, '--ozone-platform=wayland'), ['--ozone-platform=wayland'], 'caller wins');
+    const { DISPLAY: _display, ...noXwayland } = cinnamonWayland;
+    assert.deepEqual(run(noXwayland, '-x'), ['-x'], 'no XWayland: native Wayland is all there is');
+    assert.deepEqual(run({ ...cinnamonWayland, XDG_CURRENT_DESKTOP: 'GNOME' }, '-x'), ['-x'], 'GNOME Wayland stays native');
+    assert.deepEqual(run({ ...cinnamonWayland, XDG_SESSION_TYPE: 'x11' }, '-x'), ['-x'], 'X11 session');
+    assert.deepEqual(run({}, 'a b', '--ambiglow=on'), ['a b', '--ambiglow=on'], 'arguments pass through unchanged');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('desktop entry is valid', { skip: !has('desktop-file-validate') && 'desktop-file-utils not installed' }, () => {
   const r = spawnSync('desktop-file-validate', [join(PORT, 'packaging', 'deb', 'evnia-precision-center.desktop')], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -146,7 +178,7 @@ test('desktop entry StartupWMClass is the WM_CLASS Electron 44 derives from desk
 });
 
 test('build and packaging scripts parse', () => {
-  for (const f of ['build.mjs', 'package-deb.mjs']) {
+  for (const f of ['build.mjs', 'package-deb.mjs', 'package-win.mjs']) {
     const r = spawnSync(process.execPath, ['--check', join(PORT, 'scripts', f)], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
   }
@@ -211,7 +243,7 @@ test('privacy: nothing that ships (sources of the bundles, scripts, packaging, t
       const p = join(dir, e.name);
       if (e.isDirectory()) {
         if (e.name !== 'node_modules' && e.name !== 'vendor-ui' && e.name !== 'resources') walk(p);
-      } else if (/\.(ts|mjs|cjs|js|json|html|css|rules|in|desktop|1|conf)$|^(postinst|postrm|copyright|README\.Debian|lintian-overrides)$/.test(e.name)) {
+      } else if (/\.(ts|mjs|cjs|js|json|html|css|rules|in|desktop|1|conf|sh)$|^(postinst|postrm|copyright|README\.Debian|lintian-overrides)$/.test(e.name)) {
         const text = readFileSync(p, 'latin1');
         for (const n of needles) if (text.includes(n)) offenders.push(`${p.slice(PORT.length + 1)}: ${n}`);
       }

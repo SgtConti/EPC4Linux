@@ -26,7 +26,9 @@ function run(cmd: string, args: string[]): Promise<string | null> {
   });
 }
 
-export async function trayHostAvailable(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+export async function trayHostAvailable(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  // The Windows notification area always shows tray icons (the vendor app relied on it).
+  if (platform === 'win32') return true;
   const reply =
     (await run('gdbus', [
       'call', '--session', '--dest', 'org.freedesktop.DBus', '--object-path', '/org/freedesktop/DBus',

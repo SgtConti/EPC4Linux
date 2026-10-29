@@ -11,6 +11,8 @@
 //     the chosen path. With a single one-extension filter (profile/macro export: "pcenter", "macro") the
 //     proposed name gets the extension, and a chosen name without it gets it appended (§10.2 item 7) —
 //     unless a file of that name exists, which the dialog's overwrite confirmation never covered.
+// The Windows build keeps the vendor's ["exe"] picker (bindings are executables there, as in the vendor app); the
+// save rule is harmless there because the Windows dialog has already appended the extension.
 
 import type { FileFilter, OpenDialogOptions, SaveDialogOptions } from 'electron';
 
@@ -60,8 +62,8 @@ export function appPickerDialogOptions(): OpenDialogOptions {
   };
 }
 
-export function sanitizeOpenDialogOptions(o: unknown): OpenDialogOptions {
-  if (isAppPickerRequest(o)) return appPickerDialogOptions();
+export function sanitizeOpenDialogOptions(o: unknown, platform: NodeJS.Platform = process.platform): OpenDialogOptions {
+  if (platform !== 'win32' && isAppPickerRequest(o)) return appPickerDialogOptions();
   return { ...common(asRecord(o)), properties: ['openFile'] };
 }
 

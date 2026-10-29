@@ -26,7 +26,7 @@ import {
   rotationSteps,
 } from '../../../src/main/display-mode.ts';
 import { cliSourcesFor, DisplayModeProvider, parseMutterState, parseXrandrVerbose } from '../../../src/main/display-sources.ts';
-import { parseGVariant } from '../../../src/main/gvariant.ts';
+import { gvariantString, parseGVariant } from '../../../src/main/gvariant.ts';
 
 const USER_EDID = Uint8Array.from(Buffer.from(USER_EDID_HEX, 'hex'));
 const philips: DiscoveredMonitor = { key: 'AU00000000001', edid: parseEdid(USER_EDID), connector: 'card1-DP-2', transports: [] };
@@ -45,6 +45,7 @@ const WAYLAND_GNOME = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0
 const X11_GNOME = { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' };
 const X11_XFCE = { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0', XDG_CURRENT_DESKTOP: 'XFCE' };
 const WAYLAND_KDE = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', XDG_CURRENT_DESKTOP: 'KDE' };
+const WAYLAND_CINNAMON = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', XDG_CURRENT_DESKTOP: 'X-Cinnamon' };
 
 // ───────────────────────────── §3.5 string rules ─────────────────────────────
 
@@ -107,6 +108,9 @@ test('GVariant text parser: gdbus call output', () => {
   assert.deepEqual(parseGVariant("[just 3, nothing, @ms nothing]"), [3, null, null]);
   assert.deepEqual(parseGVariant("(inf, -inf, b'ab\\001')"), [Infinity, -Infinity, 'ab\x01']);
   for (const bad of ['(1,', "'open", '(1 2)', '<1', 'what', '(1) x']) assert.throws(() => parseGVariant(bad), /GVariant text/, bad);
+  // gdbus call arguments (gvariantString): quotes, backslashes and line breaks come back as they were
+  for (const text of ["it's", 'a\\b', 'two\nlines\r\tand "more"', '']) assert.equal(parseGVariant(gvariantString(text)), text);
+  assert.equal(gvariantString("a'b\n"), "'a\\'b\\n'");
 });
 
 // ───────────────────────────── a. Mutter ─────────────────────────────
@@ -289,6 +293,17 @@ test('session source order (§3.5 step 1): Wayland → Mutter, X11 → XRandR th
   assert.deepEqual(cliSourcesFor(X11_XFCE), ['xrandr']);
   assert.deepEqual(cliSourcesFor(WAYLAND_KDE), []);
   assert.deepEqual(cliSourcesFor({}), []);
+  assert.deepEqual(cliSourcesFor(WAYLAND_CINNAMON), ['mutter'], 'Muffin');
+  assert.deepEqual(cliSourcesFor({ XDG_SESSION_TYPE: 'x11', DISPLAY: ':0', XDG_CURRENT_DESKTOP: 'X-Cinnamon' }), ['xrandr', 'mutter']);
+});
+
+test('provider on Cinnamon Wayland: Muffin answers the same GetCurrentState', async () => {
+  const run = fakeRunner({ gdbus: { ok: true, stdout: MUTTER_STATE } });
+  const p = new DisplayModeProvider({ log: createLogger('t', silentSink), run, env: WAYLAND_CINNAMON, drm: null, electronDisplays: noElectron });
+  await p.refreshNow();
+  assert.deepEqual(run.calls, ['gdbus call --session --dest org.cinnamon.Muffin.DisplayConfig --object-path /org/cinnamon/Muffin/DisplayConfig --method org.cinnamon.Muffin.DisplayConfig.GetCurrentState']);
+  assert.deepEqual(p.get(philips), { resolution: '3440x1440', frequency: '175Hz', orientation: '0°' });
+  p.dispose();
 });
 
 test('provider on GNOME Wayland: Mutter answers; disabled or unknown monitors give null, never another display', async () => {

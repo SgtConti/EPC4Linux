@@ -3,8 +3,10 @@
 -- Install: copy to ~/.config/mpv/scripts/ (the Debian package ships it in
 -- /usr/share/doc/evnia-precision-center/examples/). Evnia Precision Center starts hidden if it is not running.
 -- On GNOME Wayland the first Follow video of an app run asks once which screen to share.
+-- Windows build: copy it from <install folder>\examples\ to %APPDATA%\mpv\scripts\ and set command= to the full path of
+-- evnia-precision-center.exe (by default %LOCALAPPDATA%\Programs\Evnia Precision Center Offline\evnia-precision-center.exe).
 --
--- Options (~/.config/mpv/script-opts/mpv-ambiglow.conf):
+-- Options (~/.config/mpv/script-opts/mpv-ambiglow.conf; on Windows %APPDATA%\mpv\script-opts\mpv-ambiglow.conf):
 --   effect=FollowVideo        what to switch to (any --ambiglow value: an effect name, on, off)
 --   command=evnia-precision-center
 

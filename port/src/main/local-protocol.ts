@@ -31,8 +31,12 @@ export const IMAGE_TYPES: Readonly<Record<string, string>> = {
   '.svg': 'image/svg+xml',
 };
 
-/** Absolute file path encoded in a `local:` URL, or null when malformed. */
-export function localUrlToPath(url: string): string | null {
+/**
+ * Absolute file path encoded in a `local:` URL, or null when malformed. On Windows the renderer's
+ * `"local:///" + "C:\\…"` arrives as `local:///C:\…` (or with forward slashes): the slashes before the drive letter
+ * are dropped, and anything but a drive-letter path (a UNC path would mean an SMB connection) is refused.
+ */
+export function localUrlToPath(url: string, platform: NodeJS.Platform = process.platform): string | null {
   if (!url.startsWith(`${LOCAL_SCHEME}:`)) return null;
   let rest = url.slice(LOCAL_SCHEME.length + 1);
   const cut = rest.search(/[?#]/);
@@ -43,8 +47,13 @@ export function localUrlToPath(url: string): string | null {
   } catch {
     return null;
   }
+  if (decoded.includes('\0')) return null;
+  if (platform === 'win32') {
+    const path = decoded.replace(/^\/+/, '');
+    return /^[A-Za-z]:[\\/]/.test(path) ? path : null;
+  }
   const path = decoded.replace(/^\/+/, '/');
-  return path.startsWith('/') && !path.includes('\0') ? path : null;
+  return path.startsWith('/') ? path : null;
 }
 
 /** Resolve a `local:` URL to a servable image path inside `roots`, or null. */

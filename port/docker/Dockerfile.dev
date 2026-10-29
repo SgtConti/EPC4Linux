@@ -1,5 +1,6 @@
 # Dev/test environment for the Evnia Linux port: extracts the vendor installer (7zip, scripts/extract-installer.mjs),
 # builds the app, runs Electron headless (Xvfb), runs unit/integration tests and builds + test-installs the .deb.
+# nsis (makensis) builds the Windows installer (npm run dist:win, scripts/package-win.mjs).
 FROM debian:trixie
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -8,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxkbcommon0 libatk-bridge2.0-0t64 libcups2t64 \
       libdrm2 libxdamage1 libxss1 libnotify4 libxtst6 libsecret-1-0 libpipewire-0.3-0t64 \
       libusb-1.0-0 libudev1 udev i2c-tools \
-      dpkg-dev fakeroot file desktop-file-utils lintian \
+      dpkg-dev fakeroot file desktop-file-utils lintian nsis \
       fonts-noto-core fonts-noto-cjk \
   && rm -rf /var/lib/apt/lists/*
 ARG NODE_VERSION=22

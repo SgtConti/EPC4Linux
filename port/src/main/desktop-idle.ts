@@ -36,6 +36,16 @@
 // Other inhibitors: the session manager's GetInhibitors, minus this app's own (app id = our executable).
 // A video player or browser playing a film keeps the display on itself, and the lights keep following the
 // picture. Where the list cannot be read (no org.gnome.SessionManager), nothing else is assumed to inhibit.
+//
+// Windows build: Chromium's wake lock is a display power request, with the same effect. The timeout is the active
+// power plan's "Turn off display after" (powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE, AC or DC index), and the
+// release comes at the timeout less the margin, as on Wayland (whether Windows then counts its timeout from the last
+// input or from the release, the display goes off within about twice the timeout). Other applications' requests are
+// only listed for administrators (powercfg /requests); what any user can read is the system's execution state
+// (DesktopIdleOptions.displayRequired), which includes our own request while the capture is open. So the check runs
+// once per release, DESKTOP_IDLE_WINDOWS_SETTLE_S after it: a display still required means another application (a
+// video player) keeps it on, the capture opens again, and that answer holds for one timeout; then the next release
+// looks again. A paused film therefore lets the display sleep at the latest one timeout later.
 
 import { basename } from 'node:path';
 import type { Logger } from '../backend/types.ts';
@@ -57,6 +67,8 @@ export const DESKTOP_IDLE_RECHECK_MS = 10_000;
 export const DESKTOP_IDLE_RESET_SLACK_S = 5;
 /** org.gnome.SessionManager inhibit flag: "Inhibit the session being marked as idle". */
 export const INHIBIT_IDLE = 8;
+/** Windows: the execution state is read this long after a release (Chromium's request is gone by then). */
+export const DESKTOP_IDLE_WINDOWS_SETTLE_S = 2;
 
 export interface DesktopIdleKey {
   schema: string;
@@ -79,6 +91,21 @@ export function desktopIdleKeys(env: NodeJS.ProcessEnv, onBattery: boolean): Des
   return null;
 }
 
+/** The Windows build's timeout query (localized labels; parsePowercfgVideoIdle reads the values only). */
+export const POWERCFG_VIDEOIDLE_ARGS: readonly string[] = Object.freeze(['/query', 'SCHEME_CURRENT', 'SUB_VIDEO', 'VIDEOIDLE']);
+
+/**
+ * `powercfg /query … VIDEOIDLE` → seconds of the AC or DC setting, null for 0 (never), undefined when unreadable. The
+ * labels are in the system language, but the setting's last two values are always "Current AC Power Setting Index:
+ * 0x…" and "Current DC Power Setting Index: 0x…", in that order.
+ */
+export function parsePowercfgVideoIdle(stdout: string, onBattery: boolean): number | null | undefined {
+  const values = [...stdout.matchAll(/:\s*0x([0-9a-f]+)\s*$/gim)].map((m) => parseInt(m[1], 16));
+  if (values.length < 2) return undefined;
+  const v = values[values.length - (onBattery ? 1 : 2)];
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
 /** `uint32 900` / `300` → seconds; 0 or negative → null (never). */
 export function parseTimeout(reply: string, unit: number): number | null {
   const v = parseGVariant(reply.trim());
@@ -98,6 +125,10 @@ export interface DesktopIdleOptions {
   onBattery: () => boolean;
   /** process.execPath: our own inhibitor's app id. */
   selfExe: string;
+  /** 'win32': the Windows build's power plan and release time (see the header). Default process.platform. */
+  platform?: NodeJS.Platform;
+  /** Windows: whether the system's execution state requires the display (win-power.ts); absent → never. */
+  displayRequired?: () => Promise<boolean>;
   now?: () => number;
 }
 
@@ -115,11 +146,17 @@ export class DesktopIdleWatch {
   #releasedAt: number | null = null;
   /** The close resets the idle count the desktop's timeout runs on (X11): release early. */
   readonly #early: boolean;
+  readonly #windows: boolean;
+  /** Windows: the release whose execution state has been read (once per release). */
+  #checkedRelease: number | null = null;
+  /** Windows: now() until which another application's "display required" holds. */
+  #othersUntil = 0;
 
   constructor(o: DesktopIdleOptions) {
     this.#o = o;
     this.#now = o.now ?? Date.now;
-    this.#early = o.env.XDG_SESSION_TYPE === 'x11';
+    this.#windows = (o.platform ?? process.platform) === 'win32';
+    this.#early = !this.#windows && o.env.XDG_SESSION_TYPE === 'x11';
     void this.#readTimeout();
   }
 
@@ -141,7 +178,8 @@ export class DesktopIdleWatch {
       // The close reset the idle counter: only idle time shorter than the time since then is input.
       const since = (this.#now() - this.#releasedAt) / 1000;
       if (idle >= since - DESKTOP_IDLE_RESET_SLACK_S) {
-        this.#readInhibitors();
+        if (this.#windows) this.#readDisplayRequired(since);
+        else this.#readInhibitors();
         if (this.#others !== true) return true;
       }
       this.#releasedAt = null;
@@ -161,13 +199,20 @@ export class DesktopIdleWatch {
     if (timeout === null || timeout === undefined) return false;
     const at = this.#early ? DESKTOP_IDLE_MIN_S : Math.max(DESKTOP_IDLE_MIN_S, timeout - DESKTOP_IDLE_MARGIN_S);
     if (idle < at - DESKTOP_IDLE_LOOKAHEAD_S) return false;
-    this.#readInhibitors();
+    // Windows reads the others only after a release (while open, our own request is part of the state); their
+    // answer holds for one timeout, then the next release looks again.
+    if (!this.#windows) this.#readInhibitors();
+    else if (this.#others === true && this.#now() >= this.#othersUntil) this.#others = null;
     if (idle < at || this.#others === true) return false;
     this.#releasedAt = this.#now();
     return true;
   }
 
   async #readTimeout(): Promise<void> {
+    if (this.#windows) {
+      this.#setTimeout(await this.#readPowerPlanTimeout(), 'power plan');
+      return;
+    }
     const keys = desktopIdleKeys(this.#o.env, this.#safeOnBattery());
     let timeout: number | null = DESKTOP_IDLE_FALLBACK_S;
     if (keys) {
@@ -186,8 +231,21 @@ export class DesktopIdleWatch {
         timeout = set.length > 0 ? Math.min(...set) : null;
       }
     }
+    this.#setTimeout(timeout, keys ? '' : 'assumed');
+  }
+
+  /** The power plan's display timeout (null = never), DESKTOP_IDLE_FALLBACK_S when powercfg cannot tell. */
+  async #readPowerPlanTimeout(): Promise<number | null> {
+    const r = await this.#o.run('powercfg', POWERCFG_VIDEOIDLE_ARGS, { timeoutMs: 3000 });
+    const timeout = r.ok ? parsePowercfgVideoIdle(r.stdout, this.#safeOnBattery()) : undefined;
+    if (timeout !== undefined) return timeout;
+    if (this.#timeout === undefined) this.#o.log.warn(`powercfg: ${r.ok ? 'unexpected output' : (r.error ?? 'failed')}; assuming a ${DESKTOP_IDLE_FALLBACK_S} s display timeout`);
+    return DESKTOP_IDLE_FALLBACK_S;
+  }
+
+  #setTimeout(timeout: number | null, source: string): void {
     if (timeout !== this.#timeout) {
-      this.#o.log.info(timeout === null ? 'desktop idle timeout: never' : `desktop idle timeout: ${timeout} s${keys ? '' : ' (assumed)'}`);
+      this.#o.log.info(timeout === null ? 'desktop idle timeout: never' : `desktop idle timeout: ${timeout} s${source ? ` (${source})` : ''}`);
     }
     this.#timeout = timeout;
   }
@@ -198,6 +256,26 @@ export class DesktopIdleWatch {
     } catch {
       return false;
     }
+  }
+
+  /** Windows, while a release holds: read the execution state once, DESKTOP_IDLE_WINDOWS_SETTLE_S after it. */
+  #readDisplayRequired(since: number): void {
+    const released = this.#releasedAt;
+    const read = this.#o.displayRequired;
+    if (!read || released === null || this.#checkedRelease === released || since < DESKTOP_IDLE_WINDOWS_SETTLE_S) return;
+    this.#checkedRelease = released;
+    void read().then(
+      (required) => {
+        // The user came back (or the release ended) meanwhile: the answer belongs to that release only.
+        if (!this.#stretch || this.#releasedAt !== released) return;
+        if (required) {
+          this.#o.log.info('another application keeps the display on; the screen capture opens again');
+          this.#othersUntil = this.#now() + Math.max(DESKTOP_IDLE_MIN_S, this.#timeout ?? DESKTOP_IDLE_FALLBACK_S) * 1000;
+        }
+        this.#others = required;
+      },
+      () => undefined,
+    );
   }
 
   #readInhibitors(): void {
@@ -216,6 +294,7 @@ export class DesktopIdleWatch {
 
   /** Whether an inhibitor other than ours holds the session's idle; false when the list cannot be read. */
   async #othersInhibit(): Promise<boolean> {
+    if (this.#windows) return false;
     const run = this.#o.run;
     const list = await run('gdbus', ['call', ...SM, '--object-path', '/org/gnome/SessionManager', '--method', 'org.gnome.SessionManager.GetInhibitors'], { timeoutMs: 2000 });
     if (!list.ok) return false;

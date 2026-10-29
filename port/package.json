@@ -1,7 +1,7 @@
 {
   "name": "evnia-precision-center-linux",
   "productName": "Evnia Precision Center",
-  "version": "1.13.0-linux.5",
+  "version": "1.13.0-linux.8",
   "private": true,
   "description": "Offline Linux port of Philips Evnia Precision Center (monitor features only)",
   "license": "MIT",
@@ -18,7 +18,8 @@
     "start:mock": "npm run build && EVNIA_MOCK_MONITOR=34M2C8600 electron . --no-sandbox",
     "cli": "node src/backend/cli.ts",
     "test:e2e": "node --test --test-reporter=spec \"test/e2e/**/*.test.ts\"",
-    "dist:deb": "node scripts/package-deb.mjs"
+    "dist:deb": "node scripts/package-deb.mjs",
+    "dist:win": "node scripts/package-win.mjs"
   },
   "dependencies": {
     "koffi": "3.3.1",

@@ -6,10 +6,13 @@
 // startupBackendService → interfaceInitializeCompleted resizes to the working size (01 §4).
 // Stripped vendor behaviour (01 port plan 8): update check/installer, resource patches, MonitorInfo
 // download, OAuth protocol handler, feedback window, Matter, DtsServer kill, global shortcuts.
+// The Windows build (process.platform 'win32') runs the same code with the Windows integrations in place of the
+// Linux ones: its own data folders (paths.ts), the vendor's login item and app picker, WM_DEVICECHANGE instead of
+// udev/Mutter, WASAPI loopback for follow-audio, user32 for the foreground app, and no i2c-dev (USB-DDC only).
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, screen, session, type Display } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, screen, session, shell, type Display } from 'electron';
 import { eneFrameBurstFromEnv } from '../backend/ambiglow/ene.ts';
 import { generateHubToken } from '../backend/index.ts';
 import { createLogger, type LogLevel } from '../backend/core/log.ts';
@@ -17,18 +20,18 @@ import { defaultAppTempDir } from '../backend/theme/paths.ts';
 import type { Logger } from '../backend/types.ts';
 import { LibusbBackend } from '../backend/usb/libusb-backend.ts';
 import { AmbiglowRemote, parseAmbiglowCommand, type AmbiglowCommand } from './ambiglow-remote.ts';
-import { applyAutostart, autostartDir } from './autostart.ts';
+import { applyAutostart, applyWindowsAutostart, autostartCommand, autostartDir } from './autostart.ts';
 import { BackendHost, mockMonitorFromEnv } from './backend-host.ts';
 import { ElectronCaptureHost } from './capture-host.ts';
 import { createCommandRunner } from './child-process.ts';
 import { DeviceChangeGate, type DeviceEventName } from './device-events.ts';
 import { DisplayModeProvider } from './display-sources.ts';
 import { installEgressGuard, setAllowedLanPeers } from './egress-guard.ts';
-import { type LineWatcher, startDisplayWatchers } from './display-watch.ts';
+import { isCinnamonSession, type LineWatcher, mutterServiceFor, startDisplayWatchers } from './display-watch.ts';
 import { createDrmSource } from './drm-modes.ts';
 import { appExitSteps, runExitSteps } from './exit.ts';
 import { isWaylandSession, X11ForegroundTracker } from './foreground-app.ts';
-import { PathGuard } from './fs-guard.ts';
+import { isPlainDrivePath, PathGuard } from './fs-guard.ts';
 import { createHostServices } from './host-services.ts';
 import { DesktopIdleWatch } from './desktop-idle.ts';
 import { IdleTimeSource, useMutterIdle } from './idle-time.ts';
@@ -38,7 +41,7 @@ import { BACKEND_LOG_NAMING, createFileSink, MAIN_LOG_NAMING } from './logfile.t
 import { installMockProbe } from './mock-probe.ts';
 import { buildMonitorJsonConfig, loadMonitorInfo, type MonitorJsonConfig } from './monitor-info.ts';
 import { installNetworkGuard, redactUrl } from './network-guard.ts';
-import { type AppPaths, clearDebugFlag, debugFlagSet, resolveAppPaths, selfDesktopFile, USER_DATA_NAME, userRuntimeDir } from './paths.ts';
+import { type AppPaths, clearDebugFlag, debugFlagSet, resolveAppPaths, selfDesktopFile, userDataName, userRuntimeDir } from './paths.ts';
 import { ExperimentalSettings } from './experimental.ts';
 import { LanSyncController } from './lan-sync.ts';
 import type { ExperimentalState, LanSyncChange } from './shared/channels.ts';
@@ -49,6 +52,15 @@ import { TrayController } from './tray.ts';
 import { trayHostAvailable } from './tray-host.ts';
 import { normalizeLanguage } from './tray-i18n.ts';
 import { MainWindowController, NoticeWindowController } from './windows.ts';
+import { DYNAMIC_LIGHTING_SETTINGS_URI, DynamicLightingProbe } from './win-dynamic-lighting.ts';
+import { WindowsForegroundTracker } from './win-foreground.ts';
+import { displayRequiredProbe } from './win-power.ts';
+import { updateShortcutIdentity, WINDOWS_APP_USER_MODEL_ID } from './win-shortcuts.ts';
+
+/** The Windows build (see the header). */
+const WINDOWS = process.platform === 'win32';
+/** WM_DEVICECHANGE: a device node was added or removed (DBT_DEVNODES_CHANGED and friends), broadcast to top-level windows. */
+const WM_DEVICECHANGE = 0x0219;
 
 /** Hard stop after Exit, like the vendor's 1 s fallback, with room for the hub's close grace period. */
 const EXIT_DEADLINE_MS = 3000;
@@ -69,7 +81,7 @@ class EvniaApp implements IpcHost {
   readonly #tray: TrayController;
   readonly #backend: BackendHost;
   readonly #capture: ElectronCaptureHost;
-  readonly #foreground: X11ForegroundTracker;
+  readonly #foreground: X11ForegroundTracker | WindowsForegroundTracker;
   readonly #usb: LibusbBackend;
   /** 20-monitor-io §3.5 mode snapshots; null with EVNIA_MOCK_MONITOR (the simulated monitor has its own mode). */
   readonly #displayModes: DisplayModeProvider | null;
@@ -122,22 +134,34 @@ class EvniaApp implements IpcHost {
     const env = process.env;
     const run = createCommandRunner(env);
     const mockMonitor = mockMonitorFromEnv(env);
-    this.#capture = new ElectronCaptureHost({ paths, log: log.child('capture'), wayland: isWaylandSession(env) });
-    this.#foreground = new X11ForegroundTracker({ log: log.child('foreground'), selfExe: process.execPath, run });
-    this.#usb = new LibusbBackend({ log: backendLog.child('usb') });
+    this.#capture = new ElectronCaptureHost({
+      paths,
+      log: log.child('capture'),
+      wayland: isWaylandSession(env),
+      run,
+      desktop: env.XDG_CURRENT_DESKTOP,
+      cinnamonCapture: isCinnamonSession(env) ? { runtimeDir: userRuntimeDir(env) } : undefined,
+      loopbackAudio: WINDOWS,
+    });
+    this.#foreground = WINDOWS
+      ? new WindowsForegroundTracker({ log: log.child('foreground'), selfExe: process.execPath })
+      : new X11ForegroundTracker({ log: log.child('foreground'), selfExe: process.execPath, run });
+    // Windows: libusb has no hotplug there, so the device list is compared on WM_DEVICECHANGE (#watchDevices).
+    this.#usb = new LibusbBackend({ log: backendLog.child('usb'), hotplug: WINDOWS ? 'notified' : 'libusb' });
     this.#displayModes = mockMonitor
       ? null
       : new DisplayModeProvider({
           log: log.child('displayMode'),
           run,
           env,
-          drm: createDrmSource(log.child('displayMode')),
+          drm: WINDOWS ? null : createDrmSource(log.child('displayMode')),
           electronDisplays: () => screen.getAllDisplays(),
         });
     const idleSource = new IdleTimeSource({
       log: log.child('idle'),
       electronIdleSeconds: () => powerMonitor.getSystemIdleTime(),
       mutter: useMutterIdle(env),
+      service: mutterServiceFor(env) ?? undefined,
       run,
     });
     // Test probe of the simulated hardware (e2e walkthrough): mock mode only, never with real hardware.
@@ -160,6 +184,7 @@ class EvniaApp implements IpcHost {
           idleSeconds: () => idleSource.seconds(),
           onBattery: () => powerMonitor.isOnBatteryPower(),
           selfExe: process.execPath,
+          displayRequired: WINDOWS ? displayRequiredProbe(log.child('desktopIdle')) : undefined,
         });
     this.#backend = new BackendHost({
       host: createHostServices({
@@ -171,6 +196,7 @@ class EvniaApp implements IpcHost {
         desktopIdle,
         displayModes: this.#displayModes,
         guard: this.guard,
+        windows: WINDOWS ? windowsHostExtras(log) : undefined,
       }),
       log: log.child('backendService'),
       token: this.hubToken,
@@ -233,7 +259,7 @@ class EvniaApp implements IpcHost {
   async #onReady(): Promise<void> {
     const log = this.log;
     const debug = debugFlagSet(this.paths.debugFlag);
-    log.info(`App ready, version ${VENDOR_APP_VERSION} (Linux port ${app.getVersion()}, Electron ${process.versions.electron})`);
+    log.info(`App ready, version ${VENDOR_APP_VERSION} (${WINDOWS ? 'Windows' : 'Linux'} port ${app.getVersion()}, Electron ${process.versions.electron})`);
     // file: only below the app tree (vendor-ui/, capture/): the renderer never reads user files through file:.
     installNetworkGuard(session.defaultSession, { log: log.child('net'), hubPort: () => this.#backend.port, fileRoots: [this.paths.appRoot] });
     app.on('web-contents-created', (_e, wc) => {
@@ -290,6 +316,12 @@ class EvniaApp implements IpcHost {
       focusedWindow: () => BrowserWindow.getFocusedWindow(),
       windowOf: (wc) => BrowserWindow.fromWebContents(wc),
     });
+    if (WINDOWS) {
+      // Device nodes added or removed (the monitor's USB cable, a display): compare the USB list, like the vendor's
+      // WM_DEVICECHANGE handler did. Top-level windows receive the broadcast while hidden too.
+      this.main.window.hookWindowMessage(WM_DEVICECHANGE, () => this.#usb.deviceListChanged());
+      if (app.isPackaged) updateShortcutIdentity({ execPath: process.execPath, shell, app, log: log.child('shortcuts') });
+    }
     if (debug) this.main.window.webContents.openDevTools({ mode: 'undocked' });
     try {
       await this.main.load();
@@ -317,8 +349,9 @@ class EvniaApp implements IpcHost {
       isPackaged: true,
       mac: '',
       patchPath: this.paths.patchPath,
-      // Only compared with the app picker's result ("CannotBindSelf"), which picks .desktop files on Linux.
-      processPath: selfDesktopFile(process.env),
+      // Only compared with the app picker's result ("CannotBindSelf"), which picks .desktop files on Linux and
+      // executables on Windows (the vendor's own value there).
+      processPath: WINDOWS ? process.execPath : selfDesktopFile(process.env),
       userDataPath: this.paths.userData,
     };
   }
@@ -442,10 +475,20 @@ class EvniaApp implements IpcHost {
       this.log.debug('Autostart not applied (unpackaged build)');
       return;
     }
+    if (WINDOWS) {
+      applyWindowsAutostart({
+        enabled: this.store.get('autoStartup') === true,
+        minimized: this.store.get('autoStartupMinimize') === true,
+        execPath: process.execPath,
+        app,
+        log: this.log.child('autostart'),
+      });
+      return;
+    }
     applyAutostart({
       enabled: this.store.get('autoStartup') === true,
       minimized: this.store.get('autoStartupMinimize') === true,
-      command: [process.execPath],
+      command: autostartCommand(process.execPath),
       dir: autostartDir(),
       log: this.log.child('autostart'),
     });
@@ -478,14 +521,17 @@ class EvniaApp implements IpcHost {
       this.#displayModes?.refresh();
       this.gate.trigger('displayChange');
     });
-    this.#displayWatchers = startDisplayWatchers({
-      log: this.log.child('device'),
-      onChange: (source) => {
-        this.log.debug('Display event:', source);
-        this.#displayModes?.refresh();
-        this.gate.trigger('displayChange');
-      },
-    });
+    // udev and Mutter are Linux; on Windows the screen events above and WM_DEVICECHANGE (#onReady) cover it.
+    this.#displayWatchers = WINDOWS
+      ? []
+      : startDisplayWatchers({
+          log: this.log.child('device'),
+          onChange: (source) => {
+            this.log.debug('Display event:', source);
+            this.#displayModes?.refresh();
+            this.gate.trigger('displayChange');
+          },
+        });
     this.#stopUsbWatch = this.#usb.onChange((kind, info) => {
       this.log.info(`USB ${kind}`, Date.now(), info.id);
       this.gate.trigger('USBChange');
@@ -500,6 +546,23 @@ class EvniaApp implements IpcHost {
   }
 }
 
+/** The Windows build's host additions (host-services.ts WindowsHostExtras). */
+function windowsHostExtras(log: Logger) {
+  const lighting = new DynamicLightingProbe(log.child('dynamicLighting'));
+  return {
+    // only local drive paths: a UNC name would make the icon lookup contact that host
+    appIconPng: async (path: string) => {
+      if (!isPlainDrivePath(path)) return null;
+      const icon = await app.getFileIcon(path, { size: 'large' });
+      return icon.isEmpty() ? null : new Uint8Array(icon.toPNG());
+    },
+    dynamicLightingEnabled: () => lighting.enabled(),
+    openDynamicLightingSettings: () => {
+      shell.openExternal(DYNAMIC_LIGHTING_SETTINGS_URI).catch((e: unknown) => log.warn('Cannot open the Dynamic Lighting settings', e));
+    },
+  };
+}
+
 /** The `--ambiglow=…` command of a command line (ambiglow-remote.ts); a bad value is logged and ignored. */
 function ambiglowCommandOf(argv: readonly string[], log: Logger): AmbiglowCommand | null {
   const command = parseAmbiglowCommand(argv);
@@ -511,14 +574,21 @@ function ambiglowCommandOf(argv: readonly string[], log: Logger): AmbiglowComman
 // ───────────── bootstrap (01 §3.1) ─────────────
 
 process.setSourceMapsEnabled(true);
-// userData must be ~/.config/evnia like %APPDATA%\evnia, whatever productName says (01 §2).
-app.setPath('userData', join(app.getPath('appData'), USER_DATA_NAME));
+// userData must be ~/.config/evnia like %APPDATA%\evnia, whatever productName says (01 §2); the Windows build has
+// %APPDATA%\evnia-offline of its own (paths.ts).
+app.setPath('userData', join(app.getPath('appData'), userDataName()));
+// Windows: taskbar grouping and the Start menu shortcut share one identity (win-shortcuts.ts).
+if (WINDOWS) app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID);
 // Defense in depth behind the webRequest kill-switch: no host name resolves, only the loopback hub
 // (an IP literal) is reachable, so even requests Chromium makes outside webRequest cannot go online.
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE 127.0.0.1');
 // Proxy dead-end (20-online-sweep-tail §10): Chromium ignores the system and environment proxy
 // settings (no PAC download, no proxy connection), so a configured proxy is never contacted either.
 app.commandLine.appendSwitch('no-proxy-server');
+// Windows: Chromium captures screens through Windows.Graphics.Capture, which makes Windows draw a yellow
+// border around the captured display for as long as Follow Video runs. Without WGC Chromium falls back to
+// DXGI Desktop Duplication (the capturer it used before WGC), which captures without a border.
+if (WINDOWS) app.commandLine.appendSwitch('disable-features', 'AllowWgcScreenCapturer,AllowWgcWindowCapturer');
 Menu.setApplicationMenu(null);
 
 const paths = resolveAppPaths(app.getAppPath(), app.getPath('appData'), userRuntimeDir());
@@ -538,6 +608,12 @@ process.on('uncaughtException', (e, origin) => {
   indexLog.error(e);
 });
 process.on('unhandledRejection', (reason) => indexLog.error('Unhandled rejection', reason));
+
+// Muffin (Cinnamon 6.4 Wayland) crashes the session on Chromium's subsurface commits; the /usr/bin launcher
+// adds --ozone-platform=x11 there, so this only fires when the executable in /opt was started directly.
+if (isWaylandSession(process.env) && isCinnamonSession(process.env) && app.commandLine.getSwitchValue('ozone-platform') !== 'x11') {
+  indexLog.warn('Running as a native Wayland client on Cinnamon, whose compositor can crash on it; start evnia-precision-center from /usr/bin, or pass --ozone-platform=x11');
+}
 
 if (!app.requestSingleInstanceLock()) {
   indexLog.info('requestSingleInstanceLock return false');
