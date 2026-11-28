@@ -5,8 +5,10 @@
 -- On GNOME Wayland the first Follow video of an app run asks once which screen to share.
 -- Windows build: copy it from <install folder>\examples\ to %APPDATA%\mpv\scripts\ and set command= to the full path of
 -- evnia-precision-center.exe (by default %LOCALAPPDATA%\Programs\Evnia Precision Center Offline\evnia-precision-center.exe).
+-- macOS build: copy it from the archive's examples/ to ~/.config/mpv/scripts/ and set command= to the executable in the
+-- bundle (/Applications/Evnia Precision Center Offline.app/Contents/MacOS/Evnia Precision Center Offline).
 --
--- Options (~/.config/mpv/script-opts/mpv-ambiglow.conf; on Windows %APPDATA%\mpv\script-opts\mpv-ambiglow.conf):
+-- Options (~/.config/mpv/script-opts/mpv-ambiglow.conf, also on macOS; on Windows %APPDATA%\mpv\script-opts\mpv-ambiglow.conf):
 --   effect=FollowVideo        what to switch to (any --ambiglow value: an effect name, on, off)
 --   command=evnia-precision-center
 

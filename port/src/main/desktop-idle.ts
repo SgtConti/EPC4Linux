@@ -36,6 +36,8 @@
 // Other inhibitors: the session manager's GetInhibitors, minus this app's own (app id = our executable).
 // A video player or browser playing a film keeps the display on itself, and the lights keep following the
 // picture. Where the list cannot be read (no org.gnome.SessionManager), nothing else is assumed to inhibit.
+// The log names the holder (its app id and reason, inhibitorLabel), once per stretch and again when it changes,
+// so that a display that never sleeps can be traced to the application that keeps it on.
 //
 // Windows build: Chromium's wake lock is a display power request, with the same effect. The timeout is the active
 // power plan's "Turn off display after" (powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE, AC or DC index), and the
@@ -46,6 +48,15 @@
 // once per release, DESKTOP_IDLE_WINDOWS_SETTLE_S after it: a display still required means another application (a
 // video player) keeps it on, the capture opens again, and that answer holds for one timeout; then the next release
 // looks again. A paused film therefore lets the display sleep at the latest one timeout later.
+//
+// macOS build: Chromium's wake lock is a PreventUserIdleDisplaySleep power assertion, which also holds off the screen
+// saver. The timeout is the shorter of `pmset -g` "displaysleep" (minutes, for the power source in use) and the screen
+// saver's start (`defaults -currentHost read com.apple.screensaver idleTime`, seconds; missing = not counted), and the
+// release comes at the timeout less the margin, as on Wayland: dropping an assertion does not reset the input idle
+// time, and powerd lets the display sleep once the idle time has passed its timeout. Unlike Windows, any user can read
+// every process's assertions (`pmset -g assertions`), so the others are checked as on Linux: a display-sleep assertion
+// of a process other than this app (its pid or its helpers, whose names start with the executable's) keeps the capture
+// open, and the log names the process and the assertion's name.
 
 import { basename } from 'node:path';
 import type { Logger } from '../backend/types.ts';
@@ -69,6 +80,8 @@ export const DESKTOP_IDLE_RESET_SLACK_S = 5;
 export const INHIBIT_IDLE = 8;
 /** Windows: the execution state is read this long after a release (Chromium's request is gone by then). */
 export const DESKTOP_IDLE_WINDOWS_SETTLE_S = 2;
+/** macOS: the assertion types that keep the display on (the second is the pre-10.9 name some programs still use). */
+export const MAC_DISPLAY_ASSERTIONS: ReadonlySet<string> = new Set(['PreventUserIdleDisplaySleep', 'NoDisplaySleepAssertion']);
 
 export interface DesktopIdleKey {
   schema: string;
@@ -106,6 +119,51 @@ export function parsePowercfgVideoIdle(stdout: string, onBattery: boolean): numb
   return Number.isFinite(v) && v > 0 ? v : null;
 }
 
+/**
+ * `pmset -g` → seconds of the "displaysleep" setting in use (minutes in the output), null for 0 (never), undefined when
+ * the line is missing. The line may carry a note: " displaysleep         10 (display sleep prevented by Safari)".
+ */
+export function parsePmsetDisplaySleep(stdout: string): number | null | undefined {
+  const m = /^\s*displaysleep\s+(\d+)\b/m.exec(stdout);
+  if (!m) return undefined;
+  const minutes = Number(m[1]);
+  return minutes > 0 ? minutes * 60 : null;
+}
+
+/** `defaults -currentHost read com.apple.screensaver idleTime` → seconds, null for 0 (never), undefined when unreadable. */
+export function parseScreenSaverIdleTime(stdout: string): number | null | undefined {
+  const m = /^\s*(\d+)\s*$/.exec(stdout);
+  if (!m) return undefined;
+  const seconds = Number(m[1]);
+  return seconds > 0 ? seconds : null;
+}
+
+/** One process-owned power assertion of `pmset -g assertions`. */
+export interface PowerAssertion {
+  pid: number;
+  /** The owning process's name. */
+  process: string;
+  /** PreventUserIdleDisplaySleep, PreventUserIdleSystemSleep, UserIsActive, … */
+  type: string;
+  /** The assertion's name ("Video Wake Lock"); '' without one. */
+  name: string;
+}
+
+/**
+ * The "Listed by owning process" section of `pmset -g assertions`:
+ *    pid 412(Safari): [0x0000a1b200019c3e] 00:02:31 PreventUserIdleDisplaySleep named: "Video Wake Lock"
+ * Process names may hold parentheses ("Evnia Precision Center Offline Helper (GPU)"); continuation lines
+ * ("Timeout will fire in …", "Created for PID: …") and the kernel assertions are ignored.
+ */
+export function parsePmsetAssertions(stdout: string): PowerAssertion[] {
+  const out: PowerAssertion[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^\s*pid (\d+)\((.*?)\):\s*\[0x[0-9a-f]+\]\s+\S+\s+(\w+)(?:\s+named:\s*"(.*)")?\s*$/i.exec(line);
+    if (m) out.push({ pid: Number(m[1]), process: m[2], type: m[3], name: m[4] ?? '' });
+  }
+  return out;
+}
+
 /** `uint32 900` / `300` → seconds; 0 or negative → null (never). */
 export function parseTimeout(reply: string, unit: number): number | null {
   const v = parseGVariant(reply.trim());
@@ -125,8 +183,10 @@ export interface DesktopIdleOptions {
   onBattery: () => boolean;
   /** process.execPath: our own inhibitor's app id. */
   selfExe: string;
-  /** 'win32': the Windows build's power plan and release time (see the header). Default process.platform. */
+  /** 'win32': the Windows build's power plan and release time; 'darwin': pmset (see the header). Default process.platform. */
   platform?: NodeJS.Platform;
+  /** macOS: our own pid, whose assertions are Chromium's capture (default process.pid). */
+  selfPid?: number;
   /** Windows: whether the system's execution state requires the display (win-power.ts); absent → never. */
   displayRequired?: () => Promise<boolean>;
   now?: () => number;
@@ -141,12 +201,15 @@ export class DesktopIdleWatch {
   /** Another application inhibits idle: true/false from the last read, null = not read in this stretch. */
   #others: boolean | null = null;
   #nextInhibitorRead = 0;
+  /** The other inhibitor last logged in this stretch (inhibitorLabel), null = none logged yet. */
+  #othersLabel: string | null = null;
   #inflight = false;
   /** now() of the release that holds, null while the capture may be open. */
   #releasedAt: number | null = null;
   /** The close resets the idle count the desktop's timeout runs on (X11): release early. */
   readonly #early: boolean;
   readonly #windows: boolean;
+  readonly #mac: boolean;
   /** Windows: the release whose execution state has been read (once per release). */
   #checkedRelease: number | null = null;
   /** Windows: now() until which another application's "display required" holds. */
@@ -155,8 +218,10 @@ export class DesktopIdleWatch {
   constructor(o: DesktopIdleOptions) {
     this.#o = o;
     this.#now = o.now ?? Date.now;
-    this.#windows = (o.platform ?? process.platform) === 'win32';
-    this.#early = !this.#windows && o.env.XDG_SESSION_TYPE === 'x11';
+    const platform = o.platform ?? process.platform;
+    this.#windows = platform === 'win32';
+    this.#mac = platform === 'darwin';
+    this.#early = platform === 'linux' && o.env.XDG_SESSION_TYPE === 'x11';
     void this.#readTimeout();
   }
 
@@ -188,6 +253,7 @@ export class DesktopIdleWatch {
     if (idle < DESKTOP_IDLE_STRETCH_S) {
       this.#stretch = false;
       this.#others = null;
+      this.#othersLabel = null;
       this.#nextInhibitorRead = 0;
       return false;
     }
@@ -211,6 +277,11 @@ export class DesktopIdleWatch {
   async #readTimeout(): Promise<void> {
     if (this.#windows) {
       this.#setTimeout(await this.#readPowerPlanTimeout(), 'power plan');
+      return;
+    }
+    if (this.#mac) {
+      const [timeout, source] = await this.#readMacTimeout();
+      this.#setTimeout(timeout, source);
       return;
     }
     const keys = desktopIdleKeys(this.#o.env, this.#safeOnBattery());
@@ -241,6 +312,23 @@ export class DesktopIdleWatch {
     if (timeout !== undefined) return timeout;
     if (this.#timeout === undefined) this.#o.log.warn(`powercfg: ${r.ok ? 'unexpected output' : (r.error ?? 'failed')}; assuming a ${DESKTOP_IDLE_FALLBACK_S} s display timeout`);
     return DESKTOP_IDLE_FALLBACK_S;
+  }
+
+  /** macOS: the shorter of display sleep and screen saver (null = neither), DESKTOP_IDLE_FALLBACK_S when pmset cannot tell. */
+  async #readMacTimeout(): Promise<[number | null, string]> {
+    const [pmset, saver] = await Promise.all([
+      this.#o.run('pmset', ['-g'], { timeoutMs: 3000 }),
+      this.#o.run('defaults', ['-currentHost', 'read', 'com.apple.screensaver', 'idleTime'], { timeoutMs: 3000 }),
+    ]);
+    const display = pmset.ok ? parsePmsetDisplaySleep(pmset.stdout) : undefined;
+    if (display === undefined) {
+      if (this.#timeout === undefined) this.#o.log.warn(`pmset: ${pmset.ok ? 'no displaysleep setting' : (pmset.error ?? 'failed')}; assuming a ${DESKTOP_IDLE_FALLBACK_S} s display timeout`);
+      return [DESKTOP_IDLE_FALLBACK_S, 'assumed'];
+    }
+    // No idleTime key: the screen saver was never set on this Mac, and the display sleep decides alone.
+    const screenSaver = saver.ok ? parseScreenSaverIdleTime(saver.stdout) : undefined;
+    if (screenSaver !== undefined && screenSaver !== null && (display === null || screenSaver < display)) return [screenSaver, 'screen saver'];
+    return [display, 'display sleep'];
   }
 
   #setTimeout(timeout: number | null, source: string): void {
@@ -283,28 +371,42 @@ export class DesktopIdleWatch {
     if (this.#inflight || at < this.#nextInhibitorRead) return;
     this.#inflight = true;
     this.#nextInhibitorRead = at + DESKTOP_IDLE_RECHECK_MS;
-    void this.#othersInhibit().then((others) => {
+    void this.#othersInhibit().then((holder) => {
       this.#inflight = false;
       // The user came back meanwhile: the stretch is over, and its answer with it.
       if (!this.#stretch) return;
-      if (others !== this.#others && others) this.#o.log.info('another application keeps the display on; the screen capture stays open');
-      this.#others = others;
+      if (holder !== null && holder !== this.#othersLabel) {
+        this.#o.log.info(`another application keeps the display on (${holder}); the screen capture stays open`);
+        this.#othersLabel = holder;
+      }
+      this.#others = holder !== null;
     });
   }
 
-  /** Whether an inhibitor other than ours holds the session's idle; false when the list cannot be read. */
-  async #othersInhibit(): Promise<boolean> {
-    if (this.#windows) return false;
+  /** macOS: another process's display-sleep assertion (otherDisplayAssertion), null when none or unreadable. */
+  async #macDisplayHolder(): Promise<string | null> {
+    const r = await this.#o.run('pmset', ['-g', 'assertions'], { timeoutMs: 3000 });
+    if (!r.ok) return null;
+    return otherDisplayAssertion(parsePmsetAssertions(r.stdout), this.#o.selfPid ?? process.pid, this.#o.selfExe);
+  }
+
+  /**
+   * The first inhibitor other than ours that holds the session's idle, as inhibitorLabel; null when there is none or
+   * the list cannot be read.
+   */
+  async #othersInhibit(): Promise<string | null> {
+    if (this.#windows) return null;
+    if (this.#mac) return this.#macDisplayHolder();
     const run = this.#o.run;
     const list = await run('gdbus', ['call', ...SM, '--object-path', '/org/gnome/SessionManager', '--method', 'org.gnome.SessionManager.GetInhibitors'], { timeoutMs: 2000 });
-    if (!list.ok) return false;
+    if (!list.ok) return null;
     let paths: string[];
     try {
       const v = parseGVariant(list.stdout.trim());
       const arr = Array.isArray(v) ? v[0] : null;
       paths = Array.isArray(arr) ? arr.filter((p): p is string => typeof p === 'string') : [];
     } catch {
-      return false;
+      return null;
     }
     const self = basename(this.#o.selfExe);
     for (const path of paths) {
@@ -316,13 +418,46 @@ export class DesktopIdleWatch {
         const f = first(parseGVariant(flags.stdout.trim()));
         if (typeof f !== 'number' || (f & INHIBIT_IDLE) === 0) continue;
         if (typeof id === 'string' && (id === this.#o.selfExe || basename(id) === self)) continue;
-        return true;
+        // Only for the log: a reason that cannot be read leaves it out.
+        const reason = await call('GetReason');
+        let why: unknown = null;
+        try {
+          why = reason.ok ? first(parseGVariant(reason.stdout.trim())) : null;
+        } catch {
+          // no reason
+        }
+        return inhibitorLabel(id, why, path);
       } catch {
         // unreadable entry: not counted
       }
     }
-    return false;
+    return null;
   }
+}
+
+/**
+ * macOS: `pmset -g assertions`' first display-sleep assertion of another process, as `process (pid N): "name"`; ours
+ * (`selfPid`) and our helpers' (names starting with the executable's) are skipped. null when there is none or the list
+ * cannot be read.
+ */
+export function otherDisplayAssertion(assertions: readonly PowerAssertion[], selfPid: number, selfExe: string): string | null {
+  const self = basename(selfExe);
+  for (const a of assertions) {
+    if (!MAC_DISPLAY_ASSERTIONS.has(a.type)) continue;
+    if (a.pid === selfPid || (self !== '' && a.process.startsWith(self))) continue;
+    const who = `${a.process.trim() || 'unnamed process'} (pid ${a.pid})`;
+    return a.name.trim() !== '' ? `${who}: "${a.name.trim()}"` : who;
+  }
+  return null;
+}
+
+/**
+ * An inhibitor for the log: `app id: "reason"`. An empty or unreadable app id is shown as the inhibitor's object path,
+ * an empty or unreadable reason is left out.
+ */
+export function inhibitorLabel(appId: unknown, reason: unknown, path: string): string {
+  const app = typeof appId === 'string' && appId.trim() !== '' ? appId.trim() : `unnamed inhibitor ${path}`;
+  return typeof reason === 'string' && reason.trim() !== '' ? `${app}: "${reason.trim()}"` : app;
 }
 
 function first(v: unknown): unknown {

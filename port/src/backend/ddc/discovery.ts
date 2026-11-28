@@ -14,7 +14,8 @@
 // with other processes (20 §2.3/§2.4, locks.ts). A rescan can therefore run while the driver polls.
 // The current-display choice, the capability read and the transport selection belong to the driver.
 // Windows build: step 1 comes from the Monitor device class instead (win-displays.ts, `displays`), without i2c
-// buses, so steps 2-3 are the whole transport choice there.
+// buses, so steps 2-3 are the whole transport choice there; the macOS build likewise from the I/O Registry
+// (mac-displays.ts).
 
 import { readFile, readdir, realpath } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -210,7 +211,8 @@ export interface DiscoveryOptions {
   sysfsRoot?: string;
   /**
    * The connected displays with their EDID (step 1). Default: the DRM connectors under `sysfsRoot`. The Windows build
-   * passes win-displays.ts scanWindowsDisplays, whose connectors have no i2c bus (USB-DDC only).
+   * passes win-displays.ts scanWindowsDisplays and the macOS build mac-displays.ts scanMacDisplays, whose connectors
+   * have no i2c bus (USB-DDC only).
    */
   displays?: () => Promise<DrmConnector[]>;
   /** Directory holding the i2c-dev nodes. */

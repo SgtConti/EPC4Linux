@@ -103,7 +103,7 @@ export interface LibusbBackendOptions {
   log: Logger;
   /** Loads the `usb` module; tests inject a fake. Default: {@link loadUsbModule}. */
   load?: () => Promise<LegacyUsbModule>;
-  /** sysfs USB device directory for string descriptors; null disables the lookup (default: none on Windows). */
+  /** sysfs USB device directory for string descriptors; null disables the lookup (default: none on Windows and macOS). */
   sysfsRoot?: string | null;
   /** Timeout for transfers that do not pass one explicitly. */
   defaultTimeoutMs?: number;
@@ -168,7 +168,7 @@ export class LibusbBackend implements UsbBackend {
   constructor(options: LibusbBackendOptions) {
     this.#log = options.log;
     this.#load = options.load ?? loadUsbModule;
-    this.#sysfsRoot = options.sysfsRoot !== undefined ? options.sysfsRoot : process.platform === 'win32' ? null : '/sys/bus/usb/devices';
+    this.#sysfsRoot = options.sysfsRoot !== undefined ? options.sysfsRoot : process.platform === 'linux' ? '/sys/bus/usb/devices' : null;
     this.#timeoutMs = options.defaultTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
     this.#hotplugMode = options.hotplug ?? 'libusb';
     this.#notifiedDebounceMs = options.notifiedDebounceMs ?? NOTIFIED_HOTPLUG_DEBOUNCE_MS;

@@ -41,7 +41,7 @@ From the repository root (`REPO_DIR` as in BUILDING.md section 4):
 ```sh
 docker run --rm -v "$REPO_DIR:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:win'
-# -> port/dist/evnia-precision-center-offline-1.13.0-win.9-setup.exe   (about 125 MB)
+# -> port/dist/evnia-precision-center-offline-1.13.0-win.10-setup.exe   (about 125 MB)
 ```
 
 - This step needs the network **once**, so it has no `--network none`. It downloads two things, both checked before use:
@@ -143,6 +143,10 @@ These rows are shown only while the app drives the ENE Ambiglow controller. With
 ### The Ambiglow LEDs flicker or ignore the app
 
 Turn off **Settings → Personalization → Dynamic Lighting** in Windows 11 (the Ambiglow page shows the vendor's hint while it is on), and make sure the vendor app does not run.
+
+### A yellow border appears around the screen during Follow Video
+
+Windows draws it around every display that Windows.Graphics.Capture records. The app asks Windows for a capture without a border, which Windows 11 grants. Windows 10 has no borderless capture, so there the border stays while Follow Video runs.
 
 ### Follow audio stays dark
 

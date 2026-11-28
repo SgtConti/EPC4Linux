@@ -56,9 +56,17 @@ export const WINDOWS_USB_ACCESS_HINT =
   'another program has it open: quit the vendor\'s Evnia Precision Center (its tray icon, or end "EvniaServe" in Task Manager), ' +
   'then re-plug the monitor\'s USB upstream cable';
 
+/**
+ * The same on macOS. Any user may open a USB device there, and EP0 requests need no interface claim, so
+ * LIBUSB_ERROR_ACCESS means another program holds the device exclusively.
+ */
+export const MACOS_USB_ACCESS_HINT =
+  'another program has it open: quit other programs that talk to the monitor over USB (another Evnia Precision Center), ' +
+  'then re-plug the monitor\'s USB upstream cable';
+
 /** The access hint of this platform. */
 export function usbAccessHint(platform: NodeJS.Platform = process.platform): string {
-  return platform === 'win32' ? WINDOWS_USB_ACCESS_HINT : USB_PERMISSION_HINT;
+  return platform === 'win32' ? WINDOWS_USB_ACCESS_HINT : platform === 'darwin' ? MACOS_USB_ACCESS_HINT : USB_PERMISSION_HINT;
 }
 
 // libusb_error (negative) → code, name

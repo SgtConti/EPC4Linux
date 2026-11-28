@@ -1,9 +1,12 @@
-// Follow-audio on Windows: the level of what the default output device plays (09 §8; audio-monitor.ts is the Linux
-// counterpart, which records the sink monitor with parec).
+// Follow-audio on Windows and macOS: the level of what the default output device plays (09 §8; audio-monitor.ts is the
+// Linux counterpart, which records the sink monitor with parec).
 //
 // The vendor captured the default render endpoint with NAudio's WasapiLoopbackCapture (AudioSyncController.cs, 09
 // §8.1). Chromium has the same WASAPI loopback: getDisplayMedia in a hidden window, answered with the primary screen
 // and `audio: 'loopback'` (Windows only), whose video track the page stops at once (src/capture/page.ts startAudio).
+// macOS has the same `audio: 'loopback'` through Core Audio's process taps (macOS 14.2 and later), once main enables
+// Chromium's MacCatapLoopbackAudioForScreenShare feature (src/main/index.ts); the first start asks the user for
+// "Screen & System Audio Recording" (NSAudioCaptureUsageDescription in the bundle's Info.plist).
 // The page posts the mono mean of every 2048 frames at 48 kHz; every 40 ms the latest 2048 samples go through the
 // vendor DFT and ConvertToSingleData (audio-level.ts), as on Linux. Like the video capture, the window has its own
 // in-memory session, guarded like every other (network-guard.ts), so the permission and display-media handler never
@@ -168,7 +171,7 @@ export class LoopbackAudioCapture {
     this.#ring.push(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength));
     if (!this.#running) {
       this.#running = true;
-      this.#o.log.info('Follow-audio capturing the default output device (WASAPI loopback)');
+      this.#o.log.info(`Follow-audio capturing the default output device (${process.platform === 'darwin' ? 'Core Audio tap' : 'WASAPI loopback'})`);
       this.#settle?.(true);
       this.#ticker = setInterval(() => this.#tick(), AUDIO_INTERVAL_MS);
     }

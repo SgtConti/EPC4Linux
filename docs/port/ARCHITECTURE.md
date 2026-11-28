@@ -15,8 +15,8 @@ Companion documents:
 | **No online features** | Every cloud touchpoint (N01–N40 in `14-online-sweep.md`) is removed or stubbed. A network kill-switch in the main process, a Node-side egress guard and a local-only CSP back this up. The backend never opens outbound sockets. |
 | **No firmware OTA** | `DisplayFW_UpdateFirmversion` always fails. The FwUpdate tab is hidden (`OTA-OFF`, `OTAEnable:false`). No flashing code ships. |
 | **Reset keeps the vendor's monitor reset** (binding decision) | `Theme_ResetCurProfile` (Profile → Reset) and `FactoryReset` (Settings → Factory reset) send VCP 0x04 = 1, the monitor's own factory reset, exactly like the Windows app. This is documented for users in USER-GUIDE.md, README.Debian, the man page and the package description. |
-| **Targets** | GNOME on Wayland and X11 sessions, x86-64 only. Added 2026-10-28: a Windows 10/11 build of the same code ([WINDOWS.md](WINDOWS.md)). |
-| **Packaging** | `.deb`, tested on Debian 13 and Ubuntu 24.04; and a per-user NSIS installer for Windows, built on Linux (`npm run dist:win`), not yet run on Windows. |
+| **Targets** | GNOME on Wayland and X11 sessions, x86-64 only. Added 2026-10-28: a Windows 10/11 build of the same code ([WINDOWS.md](WINDOWS.md)). Added 2026-11-28: a macOS 13+ build, Apple silicon and Intel ([MACOS.md](MACOS.md)). |
+| **Packaging** | `.deb`, tested on Debian 13 and Ubuntu 24.04; a per-user NSIS installer for Windows, built on Linux (`npm run dist:win`), not yet run on Windows; and a zipped, ad-hoc signed `.app` per Mac architecture, built on Linux (`npm run dist:mac`), not yet run on a Mac. |
 
 Reference hardware: Philips Evnia 34M2C8600 (EDID `PHL`/`0xC29F`, scaler RTD2738VL). It has a VIA Labs USB-DDC bridge at `2109:8884` and an ENE Ambiglow MCU at `0cf2:a201`.
 
@@ -146,6 +146,20 @@ The same sources, with `process.platform === 'win32'` choosing the Windows side 
 | Desktop integration | The vendor's login item and `.exe` app picker, user32 foreground program, `powercfg` display timeout plus the system execution state, Dynamic Lighting from the registry, the notification-area tray |
 | Paths from the renderer | win32 `pathJoin`/`getBaseName` in the preload; drive-letter paths only in the path guard and `local:` (a UNC path would open an SMB connection before any check) |
 | Packaging | `@electron/packager` win32 (version resources and icon by resedit, no Wine), the same fuses as the `.deb`, koffi's win32 binary pinned by `package-lock.json`, then `makensis` |
+
+## macOS build
+
+The same sources, with `process.platform === 'darwin'` choosing the macOS side at a few points; [MACOS.md](MACOS.md) is the guide, impl-electron-shell "macOS build" the module notes.
+
+| Concern | Implementation |
+|---|---|
+| Identity and files | "Evnia Precision Center Offline.app", bundle id `local.evnia-precision-center.offline`, `~/Library/Application Support/evnia-offline` and `EvniaServe-offline` (the Windows build's names) |
+| DDC/CI | USB-DDC only, as on Windows: the VIA bridge and the ENE controller through libusb's darwin backend (EP0 requests, no interface claim, no permission needed) |
+| Discovery step 1 | The I/O Registry through koffi (`ddc/mac-displays.ts`): `IODisplayEDID` below `IODisplayConnect` (Intel), `IOAVServiceCopyEDID` of the external `DCPAVServiceProxy` ports (Apple silicon) |
+| Hotplug | libusb hotplug; Electron's display events |
+| Capture | Electron desktop capture of the primary (menu bar) display after the Screen Recording permission; follow-audio through Chromium's Core Audio tap loopback (`MacCatapLoopbackAudioForScreenShare`, macOS 14.2+) in the hidden window of `main/loopback-audio.ts` |
+| Desktop integration | Menu bar icon, an application menu (Edit roles for the text fields), the Dock icon only while the window shows, `activate` shows the window; a launchd login agent; `pmset` display sleep and power assertions; no foreground app (app-bound themes inert) |
+| Packaging | `@electron/packager` darwin per architecture, the `.deb`'s fuses in `Electron Framework` with its linker signature's page hashes recomputed (`scripts/lib/macho.ts`), every Mach-O checked, then a zip with the bundle's symlinks and modes (`scripts/lib/zip.ts`) |
 
 ## Build and test pipeline
 

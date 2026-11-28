@@ -11,6 +11,7 @@ import {
   DESKTOP_IDLE_MIN_S,
   DesktopIdleWatch,
   desktopIdleKeys,
+  inhibitorLabel,
   parseTimeout,
 } from '../../../src/main/desktop-idle.ts';
 
@@ -23,8 +24,8 @@ const CINNAMON = { XDG_CURRENT_DESKTOP: 'X-Cinnamon' };
 
 interface Desktop {
   settings: Record<string, string>;
-  /** path → [app id, flags]; null = no org.gnome.SessionManager */
-  inhibitors: Record<string, [string, number]> | null;
+  /** path → [app id, flags, reason]; null = no org.gnome.SessionManager */
+  inhibitors: Record<string, [string, number, string?]> | null;
 }
 
 function fakeRun(d: Desktop, calls: string[] = []) {
@@ -40,13 +41,15 @@ function fakeRun(d: Desktop, calls: string[] = []) {
     if (method.endsWith('GetInhibitors')) return { ok: true, stdout: `([${Object.keys(d.inhibitors).map((p) => `objectpath '${p}'`).join(', ')}],)\n` };
     const entry = d.inhibitors[path];
     if (!entry) return { ok: false, stdout: '', error: 'UnknownObject' };
-    return { ok: true, stdout: method.endsWith('GetAppId') ? `('${entry[0]}',)\n` : `(uint32 ${entry[1]},)\n` };
+    if (method.endsWith('GetAppId')) return { ok: true, stdout: `('${entry[0]}',)\n` };
+    if (method.endsWith('GetReason')) return { ok: true, stdout: `('${entry[2] ?? ''}',)\n` };
+    return { ok: true, stdout: `(uint32 ${entry[1]},)\n` };
   };
 }
 
-function watch(d: Desktop, env: NodeJS.ProcessEnv = CINNAMON, calls: string[] = []) {
+function watch(d: Desktop, env: NodeJS.ProcessEnv = CINNAMON, calls: string[] = [], logger = log) {
   const s = { idle: 0, now: 0 };
-  const w = new DesktopIdleWatch({ log, run: fakeRun(d, calls), env, idleSeconds: () => s.idle, onBattery: () => false, selfExe: SELF, now: () => s.now });
+  const w = new DesktopIdleWatch({ log: logger, run: fakeRun(d, calls), env, idleSeconds: () => s.idle, onBattery: () => false, selfExe: SELF, now: () => s.now });
   /** One poll per second from the current idle time up to `to`; returns the first idle second that released. */
   const until = async (to: number): Promise<number | null> => {
     let first: number | null = null;
@@ -157,6 +160,36 @@ test('another application inhibiting idle (a video playing) keeps the capture op
   const at = s.idle;
   const released = await until(at + 15);
   assert.ok(released !== null && released - at <= 11, `released within one re-read (${released! - at} s)`);
+});
+
+test('the log names the other application that keeps the display on, once per stretch and again when it changes', async () => {
+  const lines: string[] = [];
+  const logger = createLogger('test', (_level, _scope, args) => lines.push(String(args[0])));
+  const d: Desktop = {
+    settings: USER_CINNAMON,
+    inhibitors: { '/i/1': [SELF, 8, 'Native desktop capture'], '/i/2': ['/usr/bin/rhythmbox', 4, 'Playing audio'], '/i/3': ['firefox', 8 | 4, 'Playing video'] },
+  };
+  const { s, until } = watch(d, CINNAMON, [], logger);
+  await tick();
+  assert.equal(await until(400), null);
+  const held = () => lines.filter((l) => l.startsWith('another application'));
+  assert.deepEqual(held(), ['another application keeps the display on (firefox: "Playing video"); the screen capture stays open']);
+  d.inhibitors!['/i/3'] = ['steam', 8, ''];
+  await until(s.idle + 15);
+  assert.equal(held()[1], 'another application keeps the display on (steam); the screen capture stays open');
+  assert.equal(held().length, 2);
+
+  // input ends the stretch; the next one logs its holder again
+  s.idle = 0;
+  await until(400);
+  assert.equal(held().length, 3);
+});
+
+test('inhibitorLabel: app id and reason; an empty app id shows the object path, an empty reason is left out', () => {
+  assert.equal(inhibitorLabel('/usr/bin/mpv', 'Playing video', '/i/1'), '/usr/bin/mpv: "Playing video"');
+  assert.equal(inhibitorLabel('steam', '  ', '/i/2'), 'steam');
+  assert.equal(inhibitorLabel('', 'Video', '/i/3'), 'unnamed inhibitor /i/3: "Video"');
+  assert.equal(inhibitorLabel(7, null, '/i/4'), 'unnamed inhibitor /i/4');
 });
 
 test('an inhibitor of something else than idle (logout, suspend) does not count', async () => {

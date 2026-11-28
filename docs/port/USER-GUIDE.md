@@ -4,7 +4,7 @@ This is an unofficial, offline Linux port of Philips **Evnia Precision Center 1.
 
 It covers the monitor only. It makes no network connection, and it has no firmware updates, accounts or Philips peripherals. See [What was removed](#what-was-removed).
 
-The same code also builds a Windows installer of the offline app. It has a guide of its own: [WINDOWS.md](WINDOWS.md).
+The same code also builds a Windows installer and a macOS app of the offline app. They have guides of their own: [WINDOWS.md](WINDOWS.md) and [MACOS.md](MACOS.md).
 
 It was built for, and tested against a simulation of, the **Philips Evnia 34M2C8600** (EDID name `PHL 34M2C8600`, Realtek scaler). The vendor's model table lists other Evnia monitors too, but none of them has been tested.
 
@@ -60,7 +60,7 @@ The app reaches the monitor in two ways. It prefers the first one.
 Download or build the package (see [Building from source](#building-from-source)), then install it with `apt`, which also installs the libraries it needs:
 
 ```sh
-sudo apt install ./evnia-precision-center_1.13.0-linux.9_amd64.deb
+sudo apt install ./evnia-precision-center_1.13.0-linux.10_amd64.deb
 ```
 
 - Keep the `./`. Without it, apt looks for a package of that name in the archive.
@@ -192,7 +192,7 @@ The delay is the wait for the next sample, plus Low's tick, plus the time the co
 
 - **High uses noticeably more CPU**, because the screen is captured and scaled 25 times per second. It keeps sending even while the screen does not change. If your computer is busy, or runs on battery, prefer Normal.
 - While the LEDs are off because you are away from the computer ("turn off lights when idle"), or while the Ambiglow controller is gone for a moment (monitor standby), the screen capture **slows to one sample per second** in every speed. It keeps running, so no new screen-sharing dialog appears when the lights come back.
-- **Screen blanking, locking and sleep still work while Follow video runs.** A running screen capture keeps the desktop awake (Chromium, which the app is built on, does this for every screen capture). So shortly before your desktop's power-management timeout (15 seconds before the screen would blank or lock), the app stops the screen capture. The LEDs keep the last colours, and the screen capture starts again at your next input. If another application is keeping the screen on (a video player, a browser playing a film), the capture keeps running and the lights keep following the picture. The timeout is read from the Cinnamon, GNOME or MATE settings; on other desktops the app assumes 5 minutes.
+- **Screen blanking, locking and sleep still work while Follow video runs.** A running screen capture keeps the desktop awake (Chromium, which the app is built on, does this for every screen capture). So shortly before your desktop's power-management timeout (15 seconds before the screen would blank or lock), the app stops the screen capture. The LEDs keep the last colours, and the screen capture starts again at your next input. If another application is keeping the screen on (a video player, a browser playing a film), the capture keeps running and the lights keep following the picture. If the screen never blanks, look in the app's log (`~/.config/evnia/logs/`) for "another application keeps the display on": the line names that application and the reason it gave. The timeout is read from the Cinnamon, GNOME or MATE settings; on other desktops the app assumes 5 minutes.
 - The change applies immediately, while Follow video keeps running. **On Wayland, changing the speed does not show the screen-sharing dialog again**: the running screen capture is kept.
 - The speed is saved in the current profile, like the speed of the other effects. Profiles copied from Windows start at Normal, because the Windows app saves Normal (and ignores the value).
 - Without the USB Ambiglow controller, the monitor itself runs Follow video (see [The Ambiglow controller is missing](#the-ambiglow-controller-is-missing)). The Speed slider on that page is the monitor's own, and it is disabled for Follow video, as in the Windows app.
@@ -613,7 +613,7 @@ docker run --rm --network none -v "$PWD:/repo" -v "$HOME/Downloads:/installer:ro
   node scripts/extract-installer.mjs --installer "/installer/evnia Setup 1.13.0.exe"
 docker run --rm --network none -v "$PWD:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:deb'
-# → port/dist/evnia-precision-center_1.13.0-linux.9_amd64.deb
+# → port/dist/evnia-precision-center_1.13.0-linux.10_amd64.deb
 ```
 
 These commands are for Linux and WSL2. Git Bash on Windows needs `export MSYS_NO_PATHCONV=1` and Windows paths for the volumes: `-v "$(pwd -W):/repo"` and `-v "$(cygpath -w "$HOME/Downloads"):/installer:ro"`. An installed 1.13.0 folder copied from Windows works instead of the installer. [BUILDING.md](../../BUILDING.md) explains both.

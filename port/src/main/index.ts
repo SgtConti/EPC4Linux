@@ -9,10 +9,14 @@
 // The Windows build (process.platform 'win32') runs the same code with the Windows integrations in place of the
 // Linux ones: its own data folders (paths.ts), the vendor's login item and app picker, WM_DEVICECHANGE instead of
 // udev/Mutter, WASAPI loopback for follow-audio, user32 for the foreground app, and no i2c-dev (USB-DDC only).
+// The macOS build (process.platform 'darwin') likewise: its own data folders, the I/O Registry for the displays
+// (backend ddc/mac-displays.ts), libusb hotplug and Electron's screen events, Core Audio's loopback for follow-audio,
+// pmset for display sleep, a launchd login agent, a menu bar icon and an application menu; no foreground app
+// tracking (app-bound themes are inert) and no i2c-dev (USB-DDC only).
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, screen, session, shell, type Display } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, screen, session, shell, type Display, type MenuItemConstructorOptions } from 'electron';
 import { eneFrameBurstFromEnv } from '../backend/ambiglow/ene.ts';
 import { generateHubToken } from '../backend/index.ts';
 import { createLogger, type LogLevel } from '../backend/core/log.ts';
@@ -20,7 +24,7 @@ import { defaultAppTempDir } from '../backend/theme/paths.ts';
 import type { Logger } from '../backend/types.ts';
 import { LibusbBackend } from '../backend/usb/libusb-backend.ts';
 import { AmbiglowRemote, parseAmbiglowCommand, type AmbiglowCommand } from './ambiglow-remote.ts';
-import { applyAutostart, applyWindowsAutostart, autostartCommand, autostartDir } from './autostart.ts';
+import { applyAutostart, applyMacAutostart, applyWindowsAutostart, autostartCommand, autostartDir, macLaunchAgentsDir } from './autostart.ts';
 import { BackendHost, mockMonitorFromEnv } from './backend-host.ts';
 import { ElectronCaptureHost } from './capture-host.ts';
 import { createCommandRunner } from './child-process.ts';
@@ -59,6 +63,10 @@ import { updateShortcutIdentity, WINDOWS_APP_USER_MODEL_ID } from './win-shortcu
 
 /** The Windows build (see the header). */
 const WINDOWS = process.platform === 'win32';
+/** The macOS build (see the header). */
+const MACOS = process.platform === 'darwin';
+/** Linux: udev, Mutter, sysfs and DRM exist (the default build). */
+const LINUX = process.platform === 'linux';
 /** WM_DEVICECHANGE: a device node was added or removed (DBT_DEVNODES_CHANGED and friends), broadcast to top-level windows. */
 const WM_DEVICECHANGE = 0x0219;
 
@@ -141,7 +149,7 @@ class EvniaApp implements IpcHost {
       run,
       desktop: env.XDG_CURRENT_DESKTOP,
       cinnamonCapture: isCinnamonSession(env) ? { runtimeDir: userRuntimeDir(env) } : undefined,
-      loopbackAudio: WINDOWS,
+      loopbackAudio: WINDOWS || MACOS,
     });
     this.#foreground = WINDOWS
       ? new WindowsForegroundTracker({ log: log.child('foreground'), selfExe: process.execPath })
@@ -154,7 +162,7 @@ class EvniaApp implements IpcHost {
           log: log.child('displayMode'),
           run,
           env,
-          drm: WINDOWS ? null : createDrmSource(log.child('displayMode')),
+          drm: LINUX ? createDrmSource(log.child('displayMode')) : null,
           electronDisplays: () => screen.getAllDisplays(),
         });
     const idleSource = new IdleTimeSource({
@@ -240,6 +248,11 @@ class EvniaApp implements IpcHost {
       else if (typeof command === 'string') this.log.warn(command);
       else void this.#ambiglow.run(command);
     });
+    // macOS: opening the app again (Finder, Launchpad, the Dock) activates the running one instead of starting a second.
+    app.on('activate', () => {
+      this.log.info('On activate');
+      if (this.#appReady) this.#showMainWindow();
+    });
     app.on('render-process-gone', (_e, wc, details) => this.log.error('Render progress gone', wc.id, details));
     app.on('child-process-gone', (_e, details) => this.log.error('Child progress gone', details));
     app.on('before-quit', (e) => {
@@ -259,7 +272,7 @@ class EvniaApp implements IpcHost {
   async #onReady(): Promise<void> {
     const log = this.log;
     const debug = debugFlagSet(this.paths.debugFlag);
-    log.info(`App ready, version ${VENDOR_APP_VERSION} (${WINDOWS ? 'Windows' : 'Linux'} port ${app.getVersion()}, Electron ${process.versions.electron})`);
+    log.info(`App ready, version ${VENDOR_APP_VERSION} (${WINDOWS ? 'Windows' : MACOS ? 'macOS' : 'Linux'} port ${app.getVersion()}, Electron ${process.versions.electron})`);
     // file: only below the app tree (vendor-ui/, capture/): the renderer never reads user files through file:.
     installNetworkGuard(session.defaultSession, { log: log.child('net'), hubPort: () => this.#backend.port, fileRoots: [this.paths.appRoot] });
     app.on('web-contents-created', (_e, wc) => {
@@ -307,6 +320,13 @@ class EvniaApp implements IpcHost {
       },
       onCloseRequested: () => this.requestClose(),
     });
+    if (MACOS) {
+      // A menu bar app while the window is hidden: no Dock icon then, as the vendor's app has no taskbar button hidden.
+      const dock = app.dock;
+      this.main.window.on('show', () => void dock?.show());
+      this.main.window.on('hide', () => dock?.hide());
+      if (openAsHidden) dock?.hide();
+    }
     this.notice = new NoticeWindowController({ paths: this.paths, store: this.store, log: log.child('notice') });
     this.notice.create();
     this.#tray.create(this.#language);
@@ -350,8 +370,8 @@ class EvniaApp implements IpcHost {
       mac: '',
       patchPath: this.paths.patchPath,
       // Only compared with the app picker's result ("CannotBindSelf"), which picks .desktop files on Linux and
-      // executables on Windows (the vendor's own value there).
-      processPath: WINDOWS ? process.execPath : selfDesktopFile(process.env),
+      // executables on Windows (the vendor's own value there) and macOS.
+      processPath: LINUX ? selfDesktopFile(process.env) : process.execPath,
       userDataPath: this.paths.userData,
     };
   }
@@ -475,6 +495,16 @@ class EvniaApp implements IpcHost {
       this.log.debug('Autostart not applied (unpackaged build)');
       return;
     }
+    if (MACOS) {
+      applyMacAutostart({
+        enabled: this.store.get('autoStartup') === true,
+        minimized: this.store.get('autoStartupMinimize') === true,
+        execPath: process.execPath,
+        dir: macLaunchAgentsDir(),
+        log: this.log.child('autostart'),
+      });
+      return;
+    }
     if (WINDOWS) {
       applyWindowsAutostart({
         enabled: this.store.get('autoStartup') === true,
@@ -521,8 +551,9 @@ class EvniaApp implements IpcHost {
       this.#displayModes?.refresh();
       this.gate.trigger('displayChange');
     });
-    // udev and Mutter are Linux; on Windows the screen events above and WM_DEVICECHANGE (#onReady) cover it.
-    this.#displayWatchers = WINDOWS
+    // udev and Mutter are Linux; on Windows the screen events above and WM_DEVICECHANGE (#onReady) cover it, on macOS
+    // the screen events and libusb's hotplug.
+    this.#displayWatchers = !LINUX
       ? []
       : startDisplayWatchers({
           log: this.log.child('device'),
@@ -563,6 +594,15 @@ function windowsHostExtras(log: Logger) {
   };
 }
 
+/** macOS's application menu: the app menu (Hide, Quit = Exit), Edit (for the text fields) and Window. */
+function macApplicationMenu(): MenuItemConstructorOptions[] {
+  return [
+    { role: 'appMenu', submenu: [{ role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { role: 'editMenu' },
+    { role: 'windowMenu', submenu: [{ role: 'minimize' }, { role: 'close' }] },
+  ];
+}
+
 /** The `--ambiglow=…` command of a command line (ambiglow-remote.ts); a bad value is logged and ignored. */
 function ambiglowCommandOf(argv: readonly string[], log: Logger): AmbiglowCommand | null {
   const command = parseAmbiglowCommand(argv);
@@ -585,11 +625,17 @@ app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE 12
 // Proxy dead-end (20-online-sweep-tail §10): Chromium ignores the system and environment proxy
 // settings (no PAC download, no proxy connection), so a configured proxy is never contacted either.
 app.commandLine.appendSwitch('no-proxy-server');
-// Windows: Chromium captures screens through Windows.Graphics.Capture, which makes Windows draw a yellow
-// border around the captured display for as long as Follow Video runs. Without WGC Chromium falls back to
-// DXGI Desktop Duplication (the capturer it used before WGC), which captures without a border.
-if (WINDOWS) app.commandLine.appendSwitch('disable-features', 'AllowWgcScreenCapturer,AllowWgcWindowCapturer');
-Menu.setApplicationMenu(null);
+// Windows: Chromium captures screens only through Windows.Graphics.Capture (Electron 44 has no DXGI
+// fallback any more), and WGC makes Windows draw a yellow border around the captured display for as long as
+// Follow Video runs. Without WebRtcWgcRequireBorder WebRTC asks for a borderless session
+// (GraphicsCaptureSession.IsBorderRequired = false), which Windows 11 grants unpackaged apps without a prompt.
+if (WINDOWS) app.commandLine.appendSwitch('disable-features', 'WebRtcWgcRequireBorder');
+// macOS: system audio for follow-audio (loopback-audio.ts) comes from a Core Audio process tap (macOS 14.2+), which
+// Chromium offers to getDisplayMedia's `audio: 'loopback'` only behind this feature.
+if (MACOS) app.commandLine.appendSwitch('enable-features', 'MacCatapLoopbackAudioForScreenShare');
+// Linux and Windows have no menu bar (the vendor UI draws its own title bar). macOS always shows the application menu,
+// and the text fields' Cmd+C/V/X/A/Z work only through its Edit menu's roles.
+Menu.setApplicationMenu(MACOS ? Menu.buildFromTemplate(macApplicationMenu()) : null);
 
 const paths = resolveAppPaths(app.getAppPath(), app.getPath('appData'), userRuntimeDir());
 const level: LogLevel = debugFlagSet(paths.debugFlag) ? 'debug' : 'info';

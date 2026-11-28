@@ -25,9 +25,9 @@ export const SERVE_DATA_NAME = 'EvniaServe';
  */
 export const WINDOWS_SERVE_DATA_NAME = 'EvniaServe-offline';
 
-/** The backend data directory's name on this platform (Electron's appData holds it). */
+/** The backend data directory's name on this platform (Electron's appData holds it); macOS keeps its own like Windows. */
 export function serveDataName(platform: NodeJS.Platform = process.platform): string {
-  return platform === 'win32' ? WINDOWS_SERVE_DATA_NAME : SERVE_DATA_NAME;
+  return platform === 'win32' || platform === 'darwin' ? WINDOWS_SERVE_DATA_NAME : SERVE_DATA_NAME;
 }
 
 /**
@@ -36,13 +36,14 @@ export function serveDataName(platform: NodeJS.Platform = process.platform): str
  * `%TEMP%\EvniaServe`, which is per user on Windows; a single shared `/tmp/EvniaServe` would belong to
  * whichever user created it first, so every other user would get no app icons (ensurePrivateDir refuses
  * a foreign directory) and any local user could pre-create it to disable them. On Windows `%TEMP%` is per user,
- * so the Windows build uses `%TEMP%\EvniaServe-offline`, like the vendor's path under the build's own name.
+ * so the Windows build uses `%TEMP%\EvniaServe-offline`, like the vendor's path under the build's own name. macOS's
+ * `$TMPDIR` is per user as well (/var/folders/…/T/), so the macOS build uses `$TMPDIR/EvniaServe-offline`.
  *
  * Integration: the main process must serve the same directory through `local:` (main/index.ts
  * `privateRoots`), so it should call this function instead of hard-coding a path.
  */
 export function defaultAppTempDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  if (platform === 'win32') return join(tmpdir(), WINDOWS_SERVE_DATA_NAME);
+  if (platform === 'win32' || platform === 'darwin') return join(tmpdir(), WINDOWS_SERVE_DATA_NAME);
   const runtime = env.XDG_RUNTIME_DIR;
   if (runtime && isAbsolute(runtime)) return join(runtime, SERVE_DATA_NAME);
   let uid: number | string;

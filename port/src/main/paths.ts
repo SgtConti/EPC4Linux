@@ -15,6 +15,8 @@
 //            %APPDATA%\EvniaServe: sharing them would share Chromium's profile and electron-store file between two
 //            different apps, and Electron's single-instance lock (keyed by userData) would hand our launch to the
 //            vendor's window.
+// macOS build: the same names under ~/Library/Application Support (evnia-offline, EvniaServe-offline), the debug flag
+//            $TMPDIR/evnia-offline-debug-open.tmp ($TMPDIR is per user on macOS).
 
 import { existsSync, lstatSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,12 +51,17 @@ export interface AppPaths {
 
 export const USER_DATA_NAME = 'evnia';
 export const DEBUG_FLAG_NAME = `${USER_DATA_NAME}-debug-open.tmp`;
-/** The Windows build's userData name (see the header; backend theme/paths.ts WINDOWS_SERVE_DATA_NAME for EvniaServe). */
+/** The Windows and macOS builds' userData name (see the header; backend theme/paths.ts WINDOWS_SERVE_DATA_NAME for EvniaServe). */
 export const WINDOWS_USER_DATA_NAME = 'evnia-offline';
 
-/** Electron's userData directory name on this platform: `evnia` like the vendor's, `evnia-offline` on Windows. */
+/** Electron's userData directory name on this platform: `evnia` like the vendor's, `evnia-offline` on Windows and macOS. */
 export function userDataName(platform: NodeJS.Platform = process.platform): string {
-  return platform === 'win32' ? WINDOWS_USER_DATA_NAME : USER_DATA_NAME;
+  return ownDataFolders(platform) ? WINDOWS_USER_DATA_NAME : USER_DATA_NAME;
+}
+
+/** Whether this platform's build keeps data folders of its own (the "-offline" names): Windows and macOS. */
+export function ownDataFolders(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' || platform === 'darwin';
 }
 
 /**
@@ -79,10 +86,10 @@ export function selfDesktopFile(env: NodeJS.ProcessEnv = process.env, exists: (p
   return INSTALLED_DESKTOP_FILE;
 }
 
-/** Per-user temporary directory for the debug flag: $XDG_RUNTIME_DIR, else os.tmpdir() (always %TEMP% on Windows). */
+/** Per-user temporary directory for the debug flag: $XDG_RUNTIME_DIR, else os.tmpdir() (always %TEMP% on Windows, $TMPDIR on macOS). */
 export function userRuntimeDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
   const dir = env.XDG_RUNTIME_DIR;
-  return platform !== 'win32' && dir && isAbsolute(dir) ? dir : tmpdir();
+  return platform === 'linux' && dir && isAbsolute(dir) ? dir : tmpdir();
 }
 
 export function resolveAppPaths(appRoot: string, appData: string, runtimeDir: string, platform: NodeJS.Platform = process.platform): AppPaths {

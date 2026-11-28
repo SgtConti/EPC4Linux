@@ -211,7 +211,9 @@ interface Snapshot {
 }
 
 /** The CLI sources of a session, in lookup order (§3.5 step 1). */
-export function cliSourcesFor(env: NodeJS.ProcessEnv): CliSource[] {
+export function cliSourcesFor(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): CliSource[] {
+  // Windows and macOS: none of these exist (an XQuartz DISPLAY on macOS is not the Mac's displays); Electron's screen answers.
+  if (platform !== 'linux') return [];
   const mutter = mutterServiceFor(env) !== null;
   if (isWaylandSession(env)) return mutter ? ['mutter'] : [];
   if (!env.DISPLAY) return mutter ? ['mutter'] : [];

@@ -2,12 +2,29 @@
 // Items: "Precision Center" (show), Rescan, Settings, Exit. "Check for Updates" and "Feedback" are
 // online features and are not built. Labels come from the vendor table (tray-i18n.ts). Whether a
 // tray host actually displays the icon is answered by tray-host.ts.
+// macOS: the icon sits in the menu bar, which draws images at their size in points, so the vendor's 64 px favicon is
+// scaled to MENU_BAR_ICON_PT (with a 2x representation for Retina screens), and the menu's item icons to MENU_ICON_PT.
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Menu, Tray, nativeImage } from 'electron';
 import type { Logger } from '../backend/types.ts';
 import { TRAY_TITLE, trayLabels } from './tray-i18n.ts';
+
+/** macOS: the menu bar icon's and the menu item icons' size in points. */
+export const MENU_BAR_ICON_PT = 18;
+export const MENU_ICON_PT = 16;
+const MAC = process.platform === 'darwin';
+
+/** An image at `points` × `points`, with 1x and 2x representations scaled from `src`. */
+function scaledIcon(src: Electron.NativeImage, points: number): Electron.NativeImage {
+  const out = nativeImage.createEmpty();
+  for (const scaleFactor of [1, 2]) {
+    const px = points * scaleFactor;
+    out.addRepresentation({ scaleFactor, width: px, height: px, buffer: src.resize({ width: px, height: px, quality: 'best' }).toPNG() });
+  }
+  return out;
+}
 
 export interface TrayActions {
   /** Vendor isTrayOptionEnable(exitOnly). */
@@ -37,8 +54,9 @@ export class TrayController {
   create(language: string): void {
     this.#language = language;
     const iconPath = join(this.#resourcesDir, 'favicon.png');
-    const icon = existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+    let icon = existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
     if (icon.isEmpty()) this.#log.warn(`Tray icon missing (${iconPath})`);
+    else if (MAC) icon = scaledIcon(icon, MENU_BAR_ICON_PT);
     this.#tray = new Tray(icon);
     this.#tray.setToolTip(TRAY_TITLE);
     this.#tray.on('click', () => this.#actions.show());
@@ -64,7 +82,9 @@ export class TrayController {
 
   #icon(name: string): Electron.NativeImage | undefined {
     const p = join(this.#resourcesDir, name);
-    return existsSync(p) ? nativeImage.createFromPath(p) : undefined;
+    if (!existsSync(p)) return undefined;
+    const icon = nativeImage.createFromPath(p);
+    return MAC && !icon.isEmpty() ? scaledIcon(icon, MENU_ICON_PT) : icon;
   }
 
   #menu(): Menu {

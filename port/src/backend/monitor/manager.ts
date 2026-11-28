@@ -2,7 +2,8 @@
 // DeviceType.PHL_CDeviceDisplay, GClass3.ConnectionCkecked / FnRecheckConnectionByUSB / SwitchDisplay),
 // on Linux discovery (ddc/discovery.ts, 20-monitor-io-linux-consolidation §2.3) with one PhlDisplay per
 // physical monitor. The Windows build discovers the displays through the Monitor device class instead of
-// sysfs (ddc/win-displays.ts) and has no i2c-dev path, so its monitors are driven over USB-DDC only.
+// sysfs (ddc/win-displays.ts), the macOS build through the I/O Registry (ddc/mac-displays.ts); neither has an
+// i2c-dev path, so their monitors are driven over USB-DDC only.
 //
 // Scan kinds (05 §2.5, 20-monitor-io §5 D9):
 //   'all'      Start / Device_Rescan / PHL_Rescan: discovery, reconcile, fast connect of every display; the
@@ -33,6 +34,7 @@ import { type DdcChannelOptions, type DdcClock, NO_DELAY_TIMINGS, realClock } fr
 import { type DiscoveryOptions, ENE_VENDOR_ID, discoverMonitors } from '../ddc/discovery.ts';
 import { errorText } from '../ddc/errors.ts';
 import { type I2cSyscalls, linuxI2cSyscalls } from '../ddc/transports/i2cdev.ts';
+import { scanMacDisplays } from '../ddc/mac-displays.ts';
 import { scanWindowsDisplays } from '../ddc/win-displays.ts';
 import { type SimulatedMonitor, DEFAULT_MOCK_SYSFS, createMock34M2C8600, writeMockSysfs } from '../ddc/transports/mock.ts';
 import type { MockMonitorSpec } from '../ddc/transports/mock-34m2c8600.ts';
@@ -73,7 +75,7 @@ export interface MonitorManagerOptions {
   sysfsRoot?: string;
   devRoot?: string;
   i2c?: I2cSyscalls;
-  /** Real mode: the platform whose display source is used (default process.platform; 'win32': ddc/win-displays.ts). */
+  /** Real mode: the platform whose display source is used (default process.platform; 'win32': ddc/win-displays.ts, 'darwin': ddc/mac-displays.ts). */
   platform?: NodeJS.Platform;
 }
 
@@ -93,7 +95,7 @@ interface Environment {
   i2c: I2cSyscalls;
   sysfsRoot: string;
   devRoot: string;
-  /** The display source of discovery step 1 when it is not sysfs (the Windows build). */
+  /** The display source of discovery step 1 when it is not sysfs (the Windows and macOS builds). */
   displays?: DiscoveryOptions['displays'];
   channel: DdcChannelOptions;
   mock?: MockHardware;
@@ -312,15 +314,23 @@ export class MonitorManagerImpl implements MonitorManager {
       this.#log.info('hardware access disabled: no monitors');
       return null;
     }
-    const windows = (this.#options.platform ?? process.platform) === 'win32';
+    const platform = this.#options.platform ?? process.platform;
+    const displays = platform === 'win32' ? () => scanWindowsDisplays() : platform === 'darwin' ? () => this.#macDisplays() : null;
     return {
       usb: opts.usb ?? new LibusbBackend({ log: this.#log.child('usb') }),
       i2c: this.#options.i2c ?? linuxI2cSyscalls(),
       sysfsRoot: this.#options.sysfsRoot ?? '/sys',
       devRoot: this.#options.devRoot ?? '/dev',
-      ...(windows ? { displays: () => scanWindowsDisplays() } : {}),
+      ...(displays ? { displays } : {}),
       channel: this.#options.channel ?? {},
     };
+  }
+
+  /** macOS discovery step 1, listed in the log: the first thing to look at when a monitor is not found there. */
+  async #macDisplays() {
+    const connectors = await scanMacDisplays();
+    this.#log.info(`I/O Registry displays: ${connectors.map((c) => `${c.name}${c.edid ? ` (EDID ${c.edid.length} bytes)` : ' (no EDID)'}`).join(', ') || 'none'}`);
+    return connectors;
   }
 
   /**

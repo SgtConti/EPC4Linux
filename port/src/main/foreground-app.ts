@@ -12,7 +12,8 @@
 // A window without _NET_WM_PID still reports its WM_CLASS (exe null).
 // GNOME Wayland exposes no foreground-window API without a Shell extension (13 §4.4), and XWayland
 // only sees X11 clients, so on Wayland sessions — or without xprop (package x11-utils) — the tracker
-// reports null and the backend keeps the feature inert.
+// reports null and the backend keeps the feature inert. The macOS build has no tracker yet (an XQuartz
+// DISPLAY would only show X11 clients), so it reports null there as well.
 //
 // Tracking starts with the first query and stops again on release(), which the backend's CheckTopApp
 // calls while no theme has a bound app (theme/app-binding.ts AppBindingWatcher): focus changes and the
@@ -76,6 +77,8 @@ export interface ForegroundTrackerOptions {
   run?: CommandRunner;
   /** /proc (tests). */
   procRoot?: string;
+  /** 'darwin': the macOS build, which has no foreground tracking (see the header). Default process.platform. */
+  platform?: NodeJS.Platform;
 }
 
 export class X11ForegroundTracker {
@@ -85,6 +88,7 @@ export class X11ForegroundTracker {
   readonly #selfPid: number;
   readonly #run: CommandRunner;
   readonly #proc: string;
+  readonly #mac: boolean;
   #child: ChildProcess | null = null;
   #unavailable = false;
   #current: ForegroundApp | null = null;
@@ -98,6 +102,7 @@ export class X11ForegroundTracker {
     this.#selfPid = opts.selfPid ?? process.pid;
     this.#run = opts.run ?? createCommandRunner(this.#env);
     this.#proc = opts.procRoot ?? '/proc';
+    this.#mac = (opts.platform ?? process.platform) === 'darwin';
   }
 
   /** HostServices.getForegroundAppPath: the foreground executable; starts tracking on first use. */
@@ -147,6 +152,11 @@ export class X11ForegroundTracker {
   }
 
   #start(): void {
+    if (this.#mac) {
+      this.#unavailable = true;
+      this.#log.info('Foreground app tracking is not available on macOS; app-bound themes are inert');
+      return;
+    }
     if (isWaylandSession(this.#env) || !this.#env.DISPLAY) {
       this.#unavailable = true;
       this.#log.info('Foreground app tracking unavailable (not an X11 session); app-bound themes are inert');

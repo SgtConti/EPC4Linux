@@ -34,7 +34,7 @@
 // the default output device through Chromium's WASAPI loopback instead, in a hidden window of its own (loopback-audio.ts).
 
 import { pathToFileURL } from 'node:url';
-import { BrowserWindow, desktopCapturer, ipcMain, nativeImage, screen, session, type IpcMainEvent, type Session } from 'electron';
+import { BrowserWindow, desktopCapturer, ipcMain, nativeImage, screen, session, systemPreferences, type IpcMainEvent, type Session } from 'electron';
 import type { CaptureFrame, CaptureHost, Logger } from '../backend/types.ts';
 import {
   clampFrameInterval,
@@ -115,6 +115,8 @@ export class ElectronCaptureHost implements CaptureHost {
   readonly #screenshots: ScreenshotVideoSource | null;
   /** The Cinnamon capture was announced in the log (once per run). */
   #cinnamonAnnounced = false;
+  /** macOS: the screen recording permission status last logged (#logScreenAccess). */
+  #screenAccess: string | null = null;
   #session: Session | null = null;
   #win: BrowserWindow | null = null;
   #opening: Promise<BrowserWindow | null> | null = null;
@@ -351,11 +353,31 @@ export class ElectronCaptureHost implements CaptureHost {
   async #primaryScreenSource(): Promise<string | null> {
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      if (process.platform === 'darwin') this.#logScreenAccess();
       return pickScreenSource(sources, screen.getPrimaryDisplay().id)?.id ?? null;
     } catch (e) {
       this.#o.log.warn('desktopCapturer failed', e);
       return null;
     }
+  }
+
+  /**
+   * macOS: without the Screen Recording permission the capture shows only the wallpaper and the menu bar, so the
+   * colours would follow the desktop picture. The first capture asks for it (getSources); the log says what to do when
+   * it was refused. Logged once per status.
+   */
+  #logScreenAccess(): void {
+    let status: string;
+    try {
+      status = systemPreferences.getMediaAccessStatus('screen');
+    } catch {
+      return;
+    }
+    if (status === 'granted' || status === this.#screenAccess) return;
+    this.#screenAccess = status;
+    const how = 'allow this app in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and restart it';
+    if (status === 'not-determined') this.#o.log.info(`Screen recording permission not decided yet: macOS asks now; ${how}`);
+    else this.#o.log.warn(`Screen recording permission is "${status}": Follow video sees only the desktop picture; ${how}`);
   }
 
   #captureSession(): Session {

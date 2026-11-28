@@ -5,12 +5,17 @@
 // no-op on Linux, so the port writes ~/.config/autostart/evnia-precision-center.desktop instead
 // (removed when autostart is off) with the same --openAsHidden semantics. The Windows build uses
 // setLoginItemSettings like the vendor (an HKCU\…\Run value), under a value name of its own (applyWindowsAutostart).
+// The macOS build writes a launchd agent, ~/Library/LaunchAgents/<MACOS_LAUNCH_AGENT_LABEL>.plist (applyMacAutostart):
+// setLoginItemSettings registers the app with SMAppService there, which ignores arguments, so --openAsHidden could not
+// be passed. launchd loads the agents of that folder at the next login (RunAtLoad); macOS lists it under System
+// Settings → General → Login Items as an item that runs in the background, where the user can switch it off as well.
 
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { App } from 'electron';
 import type { Logger } from '../backend/types.ts';
+import { MACOS_LAUNCH_AGENT_LABEL } from './shared/macos-identity.ts';
 import { WINDOWS_LOGIN_ITEM_NAME } from './shared/windows-identity.ts';
 
 export const AUTOSTART_FILE = 'evnia-precision-center.desktop';
@@ -110,5 +115,73 @@ export function applyWindowsAutostart(opts: WindowsAutostartOptions): void {
     opts.log.info(opts.enabled ? `Autostart enabled${opts.minimized ? ' (hidden)' : ''}: Run\\${WINDOWS_LOGIN_ITEM_NAME}` : 'Autostart disabled');
   } catch (e) {
     opts.log.error('Cannot update the login item', e);
+  }
+}
+
+/** ~/Library/LaunchAgents: the macOS login agents of this user. */
+export function macLaunchAgentsDir(home: string = homedir()): string {
+  return join(home, 'Library', 'LaunchAgents');
+}
+
+/** XML property-list string content: the five predefined entities. */
+export function plistString(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+
+/**
+ * The launchd agent that starts the app at login: `execPath` (the executable inside the bundle) with --openAsHidden when
+ * minimized. Interactive: launchd gives it the priority of a foreground app; Aqua: only in a graphical login session.
+ */
+export function macLaunchAgentPlist(execPath: string, minimized: boolean, label: string = MACOS_LAUNCH_AGENT_LABEL): string {
+  const args = [execPath, ...(minimized ? [OPEN_AS_HIDDEN] : [])];
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    '<dict>',
+    '\t<key>Label</key>',
+    `\t<string>${plistString(label)}</string>`,
+    '\t<key>ProgramArguments</key>',
+    '\t<array>',
+    ...args.map((a) => `\t\t<string>${plistString(a)}</string>`),
+    '\t</array>',
+    '\t<key>RunAtLoad</key>',
+    '\t<true/>',
+    '\t<key>ProcessType</key>',
+    '\t<string>Interactive</string>',
+    '\t<key>LimitLoadToSessionType</key>',
+    '\t<string>Aqua</string>',
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n');
+}
+
+export interface MacAutostartOptions {
+  enabled: boolean;
+  minimized: boolean;
+  /** process.execPath: the executable inside the installed bundle. */
+  execPath: string;
+  /** ~/Library/LaunchAgents (macLaunchAgentsDir). */
+  dir: string;
+  log: Logger;
+}
+
+/** Create, update or remove the macOS login agent. Never throws. */
+export function applyMacAutostart(opts: MacAutostartOptions): void {
+  const file = join(opts.dir, `${MACOS_LAUNCH_AGENT_LABEL}.plist`);
+  try {
+    if (!opts.enabled) {
+      rmSync(file, { force: true });
+      opts.log.info('Autostart disabled');
+      return;
+    }
+    mkdirSync(opts.dir, { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    writeFileSync(tmp, macLaunchAgentPlist(opts.execPath, opts.minimized), { mode: 0o644 });
+    renameSync(tmp, file);
+    opts.log.info(`Autostart enabled${opts.minimized ? ' (hidden)' : ''}: ${file}`);
+  } catch (e) {
+    opts.log.error('Cannot update the login agent', e);
   }
 }
