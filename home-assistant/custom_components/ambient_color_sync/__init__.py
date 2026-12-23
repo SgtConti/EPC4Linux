@@ -20,8 +20,9 @@ type AmbientColorSyncConfigEntry = ConfigEntry[AmbientColorSync]
 async def async_setup_entry(hass: HomeAssistant, entry: AmbientColorSyncConfigEntry) -> bool:
     sync = AmbientColorSync(hass, entry)
     entry.runtime_data = sync
-    await sync.async_start()
+    # The entities first: the "Follow screen" switch restores its state, and colours must not reach the lights before it.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await sync.async_start()
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 

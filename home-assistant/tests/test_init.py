@@ -11,13 +11,13 @@ from unittest.mock import patch
 import pytest
 
 from homeassistant import config_entries
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed, async_mock_service
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed, async_mock_service, mock_restore_cache
 
 from custom_components.ambient_color_sync.const import DOMAIN
 
@@ -237,6 +237,154 @@ async def test_a_slow_light_gets_only_the_newest_colour(hass: HomeAssistant, has
         await asyncio.sleep(0.01)
     assert [c["hs_color"] for c in calls] == [(0, 100), (60, 100)], "then only the newest (yellow)"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+class SlowLight:
+    """A light entity's services whose commands take until `release` is set; the state follows the finished command."""
+
+    def __init__(self, hass: HomeAssistant, entity_id: str) -> None:
+        self.hass, self.entity_id = hass, entity_id
+        self.release = asyncio.Event()
+        self.calls: list[tuple[str, dict]] = []
+        hass.services.async_register("light", "turn_on", self._on)
+        hass.services.async_register("light", "turn_off", self._off)
+
+    async def _on(self, call) -> None:
+        self.calls.append(("on", dict(call.data)))
+        await self.release.wait()
+        attrs = {"supported_color_modes": ["hs"], "color_mode": "hs", "hs_color": call.data.get("hs_color"), "brightness": call.data.get("brightness", 255)}
+        self.hass.states.async_set(self.entity_id, "on", attrs)
+
+    async def _off(self, call) -> None:
+        self.calls.append(("off", dict(call.data)))
+        await self.release.wait()
+        self.hass.states.async_set(self.entity_id, "off")
+
+
+END = {"source": "EPC4Linux", "version": 1, "active": False}
+
+
+async def _setup_slow(hass: HomeAssistant, state: str = "on") -> tuple[MockConfigEntry, SlowLight]:
+    hass.states.async_set(STRIP, state, {"supported_color_modes": ["hs"], "color_mode": "hs", "hs_color": (30, 90), "brightness": 180})
+    light = SlowLight(hass, STRIP)
+    entry = await _setup(hass, {"lights": [STRIP], "zones": {}, "min_interval": 50})
+    return entry, light
+
+
+async def _until(done) -> None:
+    for _ in range(300):
+        if done():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("not reached")
+
+
+async def test_the_sender_gets_its_answer_before_slow_lights_are_restored(hass: HomeAssistant, hass_client_no_auth) -> None:
+    entry, light = await _setup_slow(hass)
+    client = await hass_client_no_auth()
+    await _post(client, "test-webhook-id", DOC)
+    await _until(lambda: light.calls)
+    async with asyncio.timeout(1):  # EPC4Linux gives up after 2 s and reports Home Assistant as unreachable
+        assert await _post(client, "test-webhook-id", END) == 200
+    assert not entry.runtime_data.active
+    light.release.set()
+    await hass.async_block_till_done()
+    assert light.calls[-1][1]["hs_color"] == (30, 90) and light.calls[-1][1]["brightness"] == 180, "restored afterwards"
+
+
+async def test_colours_during_the_end_of_a_session_keep_the_states_to_restore(hass: HomeAssistant, hass_client_no_auth) -> None:
+    entry, light = await _setup_slow(hass)
+    client = await hass_client_no_auth()
+    # New colours while the end waits for the light's running command: nothing is restored in between.
+    await _post(client, "test-webhook-id", DOC)
+    await _until(lambda: len(light.calls) == 1)
+    await _post(client, "test-webhook-id", END)
+    await _post(client, "test-webhook-id", {**DOC, "color": [0, 255, 0]})
+    assert entry.runtime_data.active
+    light.release.set()
+    await _until(lambda: len(light.calls) == 2 and not entry.runtime_data._busy and not entry.runtime_data._end_lock.locked())
+    assert [c[1]["hs_color"] for c in light.calls] == [(240, 100), (120, 100)]
+
+    # New colours while the restore itself runs: they wait for it, then go out.
+    light.release.clear()
+    await _post(client, "test-webhook-id", END)
+    await _until(lambda: len(light.calls) == 3)
+    assert light.calls[2][1]["hs_color"] == (30, 90), "the restore: the state before the first session"
+    await asyncio.sleep(0.06)
+    await _post(client, "test-webhook-id", {**DOC, "color": [255, 0, 0]})
+    await asyncio.sleep(0.05)
+    assert len(light.calls) == 3
+    light.release.set()
+    await _until(lambda: len(light.calls) == 4)
+    assert light.calls[3][1]["hs_color"] == (0, 100)
+
+    # The last end still restores the original state, not a screen colour.
+    await _until(lambda: not entry.runtime_data._busy)
+    await _post(client, "test-webhook-id", END)
+    await hass.async_block_till_done()
+    assert light.calls[-1][1]["hs_color"] == (30, 90) and light.calls[-1][1]["brightness"] == 180
+    assert not entry.runtime_data.active
+
+
+async def test_a_switched_off_follow_switch_is_known_before_colours_can_arrive(hass: HomeAssistant, hass_client_no_auth, lights) -> None:
+    mock_restore_cache(hass, [State("switch.desk_follow_screen", "off")])
+    seen: list[str | None] = []
+    from custom_components.ambient_color_sync import sync as module
+
+    register = module.webhook.async_register
+
+    def recording(*args, **kwargs) -> None:
+        state = hass.states.get("switch.desk_follow_screen")
+        seen.append(state.state if state else None)
+        register(*args, **kwargs)
+
+    with patch.object(module.webhook, "async_register", recording):
+        entry = await _setup(hass)
+    assert seen == ["off"], "the webhook opens after the switch restored its state"
+    client = await hass_client_no_auth()
+    assert await _post(client, "test-webhook-id", DOC) == 200
+    await hass.async_block_till_done()
+    assert lights["on"] == [] and not entry.runtime_data.active
+
+
+async def test_hyperion_survives_unexpected_answers(hass: HomeAssistant, lights, socket_enabled) -> None:
+    connections = 0
+
+    async def server(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        while line := await reader.readline():
+            msg = json.loads(line)
+            if msg["command"] == "serverinfo":
+                info = {"leds": [{"hmin": None, "hmax": 0.1, "vmin": 0.4, "vmax": 0.5}, {"hmin": 0.9, "hmax": 1, "vmin": 0.4, "vmax": 0.5}]}
+                writer.write((json.dumps({"command": "serverinfo", "success": True, "info": info}) + "\n").encode())
+            elif msg.get("subcommand") == "ledstream-start":
+                writer.write((json.dumps({"command": "ledcolors-ledstream-update", "data": {"leds": [255, 0, 0, 0, 0, 255]}}) + "\n").encode())
+            await writer.drain()
+
+    srv = await asyncio.start_server(server, "127.0.0.1", 0)
+    real_sleep = asyncio.sleep
+
+    def broken_zones(*args):
+        raise RuntimeError("unexpected")
+
+    async def short_sleep(delay: float) -> None:
+        await real_sleep(min(delay, 0.01))
+
+    try:
+        with (
+            patch("custom_components.ambient_color_sync.hyperion.hyperion_zones", broken_zones),
+            patch("custom_components.ambient_color_sync.hyperion.asyncio.sleep", short_sleep),
+        ):
+            port = srv.sockets[0].getsockname()[1]
+            entry = await _setup(hass, {"hyperion_enabled": True, "hyperion_host": "127.0.0.1", "hyperion_port": port, "hyperion_poll": 250})
+            await _until(lambda: connections >= 2)  # an error nobody expected: reconnects instead of stopping for good
+        await _until(lambda: lights["on"])
+        assert {c.data["entity_id"]: c.data["hs_color"] for c in lights["on"]}[STRIP] == (300, 100)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        srv.close()
+        await srv.wait_closed()
 
 
 async def test_hyperion_pull(hass: HomeAssistant, lights, socket_enabled) -> None:

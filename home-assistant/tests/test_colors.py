@@ -64,6 +64,8 @@ def test_hyperion_zones():
         {"hmin": 0.45, "hmax": 0.55, "vmin": 0, "vmax": 0.1},
     ])
     assert layout == {"left": [0], "right": [1], "top": [2], "bottom": []}
+    odd = [{"hmin": None, "hmax": 0.1, "vmin": 0, "vmax": 1}, {"hmin": "0", "hmax": 0.1}, None, {"hmin": 0.9, "hmax": 1, "vmin": 0.4, "vmax": 0.5}]
+    assert hyperion_layout(odd) == {"left": [], "right": [3], "top": [], "bottom": []}, "LEDs without a usable position are in no zone"
     zones = hyperion_zones([255, 0, 0, 0, 0, 255, 0, 255, 0], layout)
     assert zones == {"all": (85, 85, 85), "left": (255, 0, 0), "right": (0, 0, 255), "top": (0, 255, 0)}
     assert hyperion_zones([[10, 20, 30]], None) == {"all": (10, 20, 30)}

@@ -142,7 +142,7 @@ python3 -m venv .venv && .venv/bin/pip install pytest-homeassistant-custom-compo
 .venv/bin/pytest
 ```
 
-Last run: 13 tests on Home Assistant 2026.2.3. They cover:
+Last run: 17 tests on Home Assistant 2026.2.3 (2026-12-22). They cover:
 - the colour logic;
 - the config and options flow, including the webhook URL;
 - webhook → `light.turn_on` with zones, pacing and only changed lights;
@@ -150,12 +150,14 @@ Last run: 13 tests on Home Assistant 2026.2.3. They cover:
 - "respect" mode (only lights that are on follow, and a light switched on elsewhere follows at once);
 - one command in flight per light, so a slow light gets only the newest colour;
 - Hyperion JSON, the black screen, the switch, the watchdog and a bad body;
-- the Hyperion pull against a fake server.
+- the Hyperion pull against a fake server, also one that sends unusable LED positions;
+- slow lights: the sender gets its answer before they are restored, and colours that arrive during the end of a session keep the states to restore;
+- a switched-off *Follow screen* is known before colours can arrive after a restart.
 
 ## Troubleshooting
 
 - **Nothing happens.** Check `binary_sensor.<name>_streaming`.
-  - If it stays off, look for `LAN colour sync` in the EPC4Linux backend log. `not reachable` means a wrong IP or port, or a firewall in between.
+  - If it stays off, look for `LAN colour sync` in the EPC4Linux backend log. `not reachable` means a wrong IP or port, or a firewall in between. Before version 1.0.1 it could also appear about 2 seconds after the end of a stream, when the lights took longer than that to be restored: update the integration.
   - Make sure the URL is the one shown under **Configure**.
 - **"is not a private network address"** in EPC4Linux: the URL must use Home Assistant's LAN IP, not a public address or host name.
 - **Lights lag or flicker.** Raise *Minimum time between updates* or *Minimum change*. Lights that get too many commands fall further behind.

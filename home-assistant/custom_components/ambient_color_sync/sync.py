@@ -10,6 +10,8 @@
   automation) stays off, and follows the screen again as soon as it is switched on.
 - A session starts with the first colours; its end (the sender says so, the "Follow screen" switch is turned off, or
   nothing arrives for the inactivity timeout) restores the lights' previous states, turns them off, or leaves them.
+  Colours that arrive before that is finished start a new session, which takes over the states to restore: they are
+  the lights' own, while the lights themselves still show screen colours.
 """
 
 from __future__ import annotations
@@ -85,6 +87,9 @@ class AmbientColorSync:
         self._pending: dict[str, Target] = {}  # the next command per light, while its previous one runs
         self._busy: set[str] = set()  # lights with a command in flight
         self._snapshot: list[State] = []
+        self._snapshot_held = False  # the lights still owe the state in _snapshot (from a session's start to its restore)
+        self._end_lock = asyncio.Lock()  # one session end at a time
+        self._restoring = False  # the end action's own light commands run; colours wait for them
         self._context = Context()
         self._hyperion: HyperionPoller | None = None
 
@@ -122,10 +127,11 @@ class AmbientColorSync:
             return web.Response(status=400, text="expected JSON")
         if not isinstance(data, dict):
             return web.Response(status=400, text="expected a JSON object")
-        await self.async_handle_payload(data)
+        self.handle_payload(data)
         return web.Response(status=200)
 
-    async def async_handle_payload(self, data: dict[str, Any]) -> None:
+    @callback
+    def handle_payload(self, data: dict[str, Any]) -> None:
         """An EPC4Linux document, or a Hyperion JSON-RPC command ("color", "clear", "clearall")."""
         command = data.get("command")
         if command is not None:
@@ -134,13 +140,13 @@ class AmbientColorSync:
                 if rgb is not None:
                     self.receive({"all": rgb}, str(data.get("origin") or "Hyperion JSON")[:40])
             elif command in ("clear", "clearall"):
-                await self.async_source_ended("Hyperion JSON")
+                self.source_ended("Hyperion JSON")
             else:
                 _LOGGER.debug("Hyperion command %s ignored", command)
             return
         source = str(data.get("source") or "webhook")[:40]
         if data.get("active") is False:
-            await self.async_source_ended(source)
+            self.source_ended(source)
             return
         zones = zones_from_payload(data)
         if zones is None:
@@ -174,8 +180,11 @@ class AmbientColorSync:
         if notify:
             self._notify()
 
-    async def async_source_ended(self, source: str) -> None:
-        await self.async_end_session(f"{source} stopped")
+    @callback
+    def source_ended(self, source: str) -> None:
+        """The sender ended the stream. Not awaited: restoring slow lights takes longer than a sender waits for its answer."""
+        if self.active:
+            self.entry.async_create_task(self.hass, self.async_end_session(f"{source} stopped"), f"{DOMAIN} end session")
 
     async def async_set_following(self, on: bool) -> None:
         """The "Follow screen" switch: off ends the session (the end action applies)."""
@@ -193,7 +202,9 @@ class AmbientColorSync:
         self._pending = {}
         self._context = Context()
         lights = self.opts[CONF_LIGHTS]
-        self._snapshot = [s for s in (self.hass.states.get(e) for e in lights) if s is not None]
+        if not self._snapshot_held:
+            self._snapshot = [s for s in (self.hass.states.get(e) for e in lights) if s is not None]
+            self._snapshot_held = True
         self._watchdog_unsub = async_track_time_interval(self.hass, self._watchdog, timedelta(seconds=WATCHDOG_INTERVAL))
         if self.respect:
             self._lights_unsub = async_track_state_change_event(self.hass, lights, self._light_changed)
@@ -208,35 +219,53 @@ class AmbientColorSync:
             await self.async_end_session(f"no colours for {silent:.0f} s")
 
     async def async_end_session(self, reason: str) -> None:
-        if not self.active:
-            return
-        self.active = False
-        self._zones = None
-        self._pending = {}
-        for unsub in (self._flush_unsub, self._watchdog_unsub, self._lights_unsub):
-            if unsub is not None:
-                unsub()
-        self._flush_unsub = self._watchdog_unsub = self._lights_unsub = None
+        """End the running session, if any, and return when its lights are restored (also those of an end under way)."""
+        if self.active:
+            self.active = False
+            self._zones = None
+            self._pending = {}
+            for unsub in (self._flush_unsub, self._watchdog_unsub, self._lights_unsub):
+                if unsub is not None:
+                    unsub()
+            self._flush_unsub = self._watchdog_unsub = self._lights_unsub = None
+            self._notify()
+        async with self._end_lock:
+            if self._snapshot_held and not self.active:
+                await self._async_finish_session(reason)
+
+    async def _async_finish_session(self, reason: str) -> None:
+        """The end action; given up when new colours start a session before it begins (that session's end does it)."""
         # Commands still running would land after the restore: let them finish first (briefly).
         for _ in range(40):
             if not self._busy:
                 break
             await asyncio.sleep(0.05)
+        if self.active:
+            return
         action = self.opts[CONF_END_ACTION]
         _LOGGER.info("%s: %s; lights %s", self.entry.title, reason, {"off": "off", "leave": "left as they are"}.get(action, "restored"))
-        if action == "off":
-            await self.hass.services.async_call(
-                "light", "turn_off", {ATTR_ENTITY_ID: list(self.opts[CONF_LIGHTS])}, blocking=True, context=self._context
-            )
-        elif action == "restore" and self._snapshot:
-            snapshot = self._snapshot
-            if self.respect:
-                # Only what the sync changed: lights that were on before and are on now get their colour back; a light
-                # switched on or off by someone else meanwhile is left as it is.
-                snapshot = [s for s in snapshot if s.state == STATE_ON and self._is_on(s.entity_id)]
-            if snapshot:
-                await async_reproduce_state(self.hass, snapshot, context=self._context)
-        self._snapshot = []
+        self._restoring = True
+        try:
+            if action == "off":
+                await self.hass.services.async_call(
+                    "light", "turn_off", {ATTR_ENTITY_ID: list(self.opts[CONF_LIGHTS])}, blocking=True, context=self._context
+                )
+            elif action == "restore" and self._snapshot:
+                snapshot = self._snapshot
+                if self.respect:
+                    # Only what the sync changed: lights that were on before and are on now get their colour back; a light
+                    # switched on or off by someone else meanwhile is left as it is.
+                    snapshot = [s for s in snapshot if s.state == STATE_ON and self._is_on(s.entity_id)]
+                if snapshot:
+                    await async_reproduce_state(self.hass, snapshot, context=self._context)
+        finally:
+            self._restoring = False
+            if self.active:  # colours came meanwhile: that session keeps the snapshot, and its commands go out now
+                for entity_id in list(self._pending):
+                    self._kick(entity_id)
+            else:
+                self._snapshot = []
+                self._snapshot_held = False
         self._notify()
 
     # ───────────── driving the lights ─────────────
@@ -288,8 +317,8 @@ class AmbientColorSync:
 
     @callback
     def _kick(self, entity_id: str) -> None:
-        if entity_id in self._busy:
-            return  # the pending target goes out when the running command finished
+        if entity_id in self._busy or self._restoring:
+            return  # the pending target goes out when the running command (or the restore) finished
         target = self._pending.pop(entity_id, None)
         if target is None:
             return

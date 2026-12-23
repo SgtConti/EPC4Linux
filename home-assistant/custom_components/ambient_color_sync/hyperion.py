@@ -42,6 +42,7 @@ class HyperionPoller:
         self._on_status = on_status
         self._task: asyncio.Task | None = None
         self._layout: dict[str, list[int]] | None = None
+        self._delivered = False  # the current connection gave LED data
         self.status = "off"
 
     def start(self, create_task: Callable[..., asyncio.Task]) -> None:
@@ -66,13 +67,16 @@ class HyperionPoller:
     async def _run(self) -> None:
         failures = 0
         while True:
+            self._delivered = False
             try:
                 await self._session()
-                failures = 0
             except asyncio.CancelledError:
                 raise
-            except (OSError, asyncio.TimeoutError, ValueError) as err:
-                failures += 1
+            except Exception as err:  # noqa: BLE001 - whatever a server sends must not end the polling for good
+                if not isinstance(err, (OSError, asyncio.TimeoutError, ValueError)):
+                    _LOGGER.exception("Hyperion %s:%s: unexpected error", self._host, self._port)
+                # A connection that worked starts the back-off afresh.
+                failures = 1 if self._delivered else failures + 1
                 delay = min(MAX_BACKOFF, 5 * 2 ** min(failures - 1, 6))
                 _LOGGER.warning("Hyperion %s:%s: %s; reconnecting in %d s", self._host, self._port, err or type(err).__name__, delay)
                 self._set_status(f"error: {err or type(err).__name__}"[:120])
@@ -111,6 +115,7 @@ class HyperionPoller:
                     got = self._handle(line)
                 if got:
                     misses = 0
+                    self._delivered = True
                     await send({"command": "ledcolors", "subcommand": "ledstream-stop", "tan": 4})
                 else:
                     misses += 1

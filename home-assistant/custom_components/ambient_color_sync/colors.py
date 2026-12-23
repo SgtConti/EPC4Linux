@@ -87,16 +87,29 @@ def zones_from_payload(data: dict[str, Any]) -> dict[str, Rgb] | None:
     return zones
 
 
+def _middle(led: dict[str, Any], low: str, high: str) -> float | None:
+    """The middle of an LED's range (a missing end counts as 0), or None when an end is not a number."""
+    ends = (led.get(low, 0), led.get(high, 0))
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in ends):
+        return None
+    return (ends[0] + ends[1]) / 2
+
+
 def hyperion_layout(leds: Any) -> dict[str, list[int]] | None:
-    """LED indices per zone from Hyperion's serverinfo layout ({hmin, hmax, vmin, vmax} per LED, 0-1)."""
+    """LED indices per zone from Hyperion's serverinfo layout ({hmin, hmax, vmin, vmax} per LED, 0-1).
+
+    An LED without a usable position belongs to no zone (it still counts for the whole screen).
+    """
     if not isinstance(leds, list):
         return None
     zones: dict[str, list[int]] = {"left": [], "right": [], "top": [], "bottom": []}
     for i, led in enumerate(leds):
         if not isinstance(led, dict):
             continue
-        x = (float(led.get("hmin", 0)) + float(led.get("hmax", 0))) / 2
-        y = (float(led.get("vmin", 0)) + float(led.get("vmax", 0))) / 2
+        x = _middle(led, "hmin", "hmax")
+        y = _middle(led, "vmin", "vmax")
+        if x is None or y is None:
+            continue
         if x < 0.2:
             zones["left"].append(i)
         if x > 0.8:
