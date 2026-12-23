@@ -225,7 +225,10 @@ class Walk {
    */
   async solidScreen(css: string): Promise<string> {
     return this.s.app.evaluate(async ({ BrowserWindow, screen }, colour) => {
-      const display = screen.getPrimaryDisplay().bounds;
+      // Larger than the display: a frameless window of exactly its size is made 1 px smaller without a window manager
+      // (seen with Electron 44.13), and the black rest darkens the cells at the right and bottom edges.
+      const b = screen.getPrimaryDisplay().bounds;
+      const display = { x: b.x - 8, y: b.y - 8, width: b.width + 16, height: b.height + 16 };
       const win = new BrowserWindow({ ...display, frame: false, show: false, focusable: false, skipTaskbar: true, backgroundColor: colour });
       (globalThis as Record<string, unknown>).__evniaWalkSolidScreen = win;
       await win.loadURL(`data:text/html,${encodeURIComponent(`<body style="margin:0;background:${colour}"></body>`)}`);
@@ -775,7 +778,9 @@ for (const run of RUNS) {
             const expected = full.map((v) => Math.round((v * 2) / 3));
             const near = (c: readonly number[] | null) => c !== null && c.every((v, i) => Math.abs(v - expected[i]) <= 1);
 
-            // Brighter: the uploaded frames are the captured colours x 2/3, and the preview mirror shows the same.
+            // Brighter: the uploaded LED values x 2/3. The preview mirror shows the screen colours x 2/3, without the
+            // colour correction of the LEDs (follow-video.ts FOLLOW_VIDEO_LED_GAMMA).
+            const preview = [240, 160, 64].map((v) => Math.round((v * 2) / 3));
             const calls = s.rpc.calls.length;
             await setSlider(w, brightness, 2, 1, 3);
             await until('Effect_BrightnessChange(100000, 2)', () =>
@@ -788,7 +793,7 @@ for (const run of RUNS) {
             await until('the Effect_GetLEDs preview at 2/3', () =>
               s.rpc.calls.slice(calls).some((c) => {
                 const tag = c.fn === 'Effect_GetLEDs' && c.reply?.errCode === 0 ? (c.reply.tag as Array<{ R: number; G: number; B: number }>) : null;
-                return tag !== null && tag.length === 46 && allNear(tag.map((led) => [led.R, led.G, led.B]), expected);
+                return tag !== null && tag.length === 46 && allNear(tag.map((led) => [led.R, led.G, led.B]), preview);
               }),
             );
             const probe = await walk.probe();
@@ -1154,7 +1159,9 @@ for (const run of RUNS) {
         const appsDir = join(s.configHome, 'applications');
         mkdirSync(appsDir, { recursive: true });
         const icon = join(appsDir, 'walkthrough-game.png');
-        cpSync(join(PORT_DIR, 'build', 'vendor-assets', 'favicon.png'), icon);
+        // any PNG will do; an import of the vendor UI may come without the asar's own favicon
+        const favicon = join(PORT_DIR, 'build', 'vendor-assets', 'favicon.png');
+        cpSync(existsSync(favicon) ? favicon : join(PORT_DIR, 'build', 'vendor-ui', 'monitor', '34M2C8600.png'), icon);
         const desktop = join(appsDir, 'walkthrough-game.desktop');
         writeFileSync(desktop, `[Desktop Entry]\nType=Application\nName=${THEME}\nExec=/usr/bin/true\nIcon=${icon}\n`);
         await stubDialogs(s, { open: desktop });

@@ -41,11 +41,11 @@ From the repository root (`REPO_DIR` as in BUILDING.md section 4):
 ```sh
 docker run --rm -v "$REPO_DIR:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:win'
-# -> port/dist/evnia-precision-center-offline-1.13.0-win.10-setup.exe   (about 125 MB)
+# -> port/dist/evnia-precision-center-offline-1.13.0-win.12-setup.exe   (about 125 MB)
 ```
 
 - This step needs the network **once**, so it has no `--network none`. It downloads two things, both checked before use:
-  - Electron's Windows build (`electron-v44.4.5-win32-x64.zip`, about 150 MB), against the SHA-256 that the `electron` npm package lists in `checksums.json`. It is cached in `~/.cache/electron` of the container's user (use `-v` or `--electron-zip-dir` to keep it, see below).
+  - Electron's Windows build (`electron-v44.13.3-win32-x64.zip`, about 150 MB), against the SHA-256 that the `electron` npm package lists in `checksums.json`. It is cached in `~/.cache/electron` of the container's user (use `-v` or `--electron-zip-dir` to keep it, see below).
   - koffi's Windows binary (`@koromix/koffi-win32-x64`), from the URL in `package-lock.json` and only with its integrity hash there. It is cached in `port/node_modules/.cache/evnia-win32/`.
 - The version is the port's, with `win` for `linux`: `1.13.0-linux.6` builds `1.13.0-win.6`.
 - `npm run dist:deb` and `npm run dist:win` use the same `build/app`, so one `npm run build` serves both.

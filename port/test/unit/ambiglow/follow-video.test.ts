@@ -467,6 +467,41 @@ test('a refused capture start is not retried until FollowVideo is left and selec
   assert.equal(engine.starts, 3, 'retry only acts on a failed session');
 });
 
+test('a capture that ends by itself: failed, the sink hears the end, no restart until asked; a late end of an older session is ignored', async () => {
+  const capture = new FakeCaptureHost();
+  const seen: string[] = [];
+  const timers = new ManualTimers();
+  const engine = new FollowVideoEngine({ log: silentLog, capture, target: () => null, timers, speed: 1, frameSink: (f) => seen.push(f ? 'frame' : 'null') });
+  engine.setWanted(true);
+  await flush();
+  capture.frame(rgbaFrame(() => [1, 2, 3]));
+  capture.endVideo();
+  assert.equal(engine.state, 'failed');
+  assert.equal(engine.captureIntervalMs, null);
+  assert.equal(timers.pending, 0, 'no upload tick without a session');
+  assert.deepEqual(seen, ['frame', 'null'], 'the LAN lights are released');
+  engine.setWanted(true);
+  assert.equal(engine.starts, 1, 'Wayland would show the portal again');
+  engine.setWanted(true, { retry: true });
+  await flush();
+  assert.deepEqual([engine.state, engine.starts], ['running', 2]);
+
+  let endFirst: (() => void) | undefined;
+  const start = capture.startVideo.bind(capture);
+  engine.setWanted(false);
+  capture.startVideo = (ms, onFrame, onEnded) => {
+    endFirst ??= onEnded;
+    return start(ms, onFrame, onEnded);
+  };
+  engine.setWanted(true);
+  await flush();
+  engine.setWanted(false);
+  engine.setWanted(true);
+  await flush();
+  endFirst!();
+  assert.equal(engine.state, 'running');
+});
+
 test('Low: pause holds the uploads back but keeps the capture session; resuming re-sends the newest frame', async () => {
   const { ene, timers, capture, engine } = await engineRig({ speed: 1 });
   engine.setWanted(true);

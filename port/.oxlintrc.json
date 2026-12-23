@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": { "correctness": "warn" },
+  "rules": {
+    // The names and patterns these match hold control characters on purpose.
+    "no-control-regex": "off",
+    // `for (const x of [...set])` copies on purpose: the loop bodies change the collection.
+    "unicorn/no-useless-spread": "off",
+    // Style only.
+    "unicorn/no-new-array": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "unicorn/prefer-string-starts-ends-with": "off"
+  },
+  "ignorePatterns": ["build/", "dist/", "out/", "test/e2e/artifacts/", "test/install/artifacts/"]
+}

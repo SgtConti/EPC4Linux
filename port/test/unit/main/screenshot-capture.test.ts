@@ -160,8 +160,7 @@ test('ScreenshotVideoSource: a stop during the first shot resolves false and del
   const { source, hung } = makeSource(['hang']);
   const frames: number[] = [];
   const started = source.start(1, 100, (f) => frames.push(f.timestamp));
-  await flush();
-  await flush();
+  while (hung.length === 0) await flush(); // the shot starts once its (real) directory exists
   source.stop();
   hung[0]!({ ok: true, stdout: "(true, '')" });
   assert.equal(await started, false);

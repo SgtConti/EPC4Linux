@@ -2,11 +2,12 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { describeFuses, FUSE, FUSE_SENTINEL, fuseState, PACKAGED_FUSES, readFuseWire, setFuses } from '../../../scripts/lib/fuses.ts';
+import { patchUsbAddon, USB_ADDON_FILE, USB_ADDON_VERSION, usbAddonState } from '../../../scripts/patch-usb-addon.mjs';
 import { IGNORED_ADAPTER_PREFIXES, isIgnoredI2cAdapter } from '../../../src/backend/ddc/discovery.ts';
 import { MOCK_34M2C8600 } from '../../../src/backend/ddc/transports/mock-34m2c8600.ts';
 import { USER_34M2C8600, USER_ENE_SERIAL, USER_MONITOR_SERIAL } from '../../fixtures/user-monitor.ts';
@@ -178,9 +179,38 @@ test('desktop entry StartupWMClass is the WM_CLASS Electron 44 derives from desk
 });
 
 test('build and packaging scripts parse', () => {
-  for (const f of ['build.mjs', 'package-deb.mjs', 'package-win.mjs']) {
+  for (const f of ['build.mjs', 'package-deb.mjs', 'package-win.mjs', 'package-mac.mjs', 'patch-usb-addon.mjs']) {
     const r = spawnSync(process.execPath, ['--check', join(PORT, 'scripts', f)], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
+  }
+});
+
+test('usb addon: the installed one is free of the exit crash; the correction is one byte, only of the known binary, and runs once', () => {
+  const usb = join(PORT, 'node_modules', 'usb');
+  assert.equal(JSON.parse(readFileSync(join(usb, 'package.json'), 'utf8')).version, USB_ADDON_VERSION, 'another usb version: see MAINTAINING.md "Updating usb"');
+  assert.equal(usbAddonState(usb), 'patched', 'npm ci runs scripts/patch-usb-addon.mjs');
+
+  const dir = mkdtempSync(join(tmpdir(), 'evnia-usb-addon-'));
+  try {
+    const file = join(dir, USB_ADDON_FILE);
+    assert.equal(usbAddonState(dir), 'missing');
+    mkdirSync(dirname(file), { recursive: true });
+    const patched = readFileSync(join(usb, USB_ADDON_FILE));
+    const original = Buffer.from(patched);
+    original[0x14031] = 8;
+    writeFileSync(file, original, { mode: 0o755 });
+    assert.equal(usbAddonState(dir), 'original');
+    assert.equal(patchUsbAddon(dir), 'original');
+    assert.deepEqual(readFileSync(file), patched);
+    assert.equal(statSync(file).mode & 0o777, 0o755);
+    assert.deepEqual(readdirSync(dirname(file)), ['node.napi.glibc.node'], 'no temporary file left');
+    assert.equal(patchUsbAddon(dir), 'patched', 'a second run changes nothing');
+    original[0] ^= 1;
+    writeFileSync(file, original);
+    assert.equal(patchUsbAddon(dir), 'unknown');
+    assert.deepEqual(readFileSync(file), original, 'any other binary is left alone');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

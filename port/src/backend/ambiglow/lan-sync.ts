@@ -18,7 +18,10 @@
 // LAN_SYNC_HUBITAT_INTERVAL_MS for Hubitat, whose hub parses every LAN message in its driver — and with a heartbeat every
 // LAN_SYNC_HEARTBEAT_MS while the screen is static (the receiver's "source went away" timeout). One request at a time,
 // newest colours win, nothing is queued; Home Assistant's connection is kept open between requests. While the hub does
-// not answer, attempts slow to LAN_SYNC_FAILING_INTERVAL_MS and the failure is logged once (and its end once).
+// not answer, or answers with an HTTP error (4xx, 5xx: a wrong webhook address, a hub that is starting), attempts slow
+// to LAN_SYNC_FAILING_INTERVAL_MS and the failure is logged once (and its end once). A document that failed is sent
+// again: the colours as they are by then, and the end of the stream up to LAN_SYNC_END_ATTEMPTS times, so that the
+// lights do not stay on the last colour until the hub's own timeout.
 //
 // Nothing online (ARCHITECTURE rule 4): the destination must be a private IPv4 literal (RFC 1918 or link-local); host
 // names are refused (no DNS lookup ever happens), and main's egress guard lets the Node side reach exactly that one
@@ -40,6 +43,8 @@ export const LAN_SYNC_HUBITAT_INTERVAL_MS = 200;
 export const LAN_SYNC_HEARTBEAT_MS = 5000;
 /** Interval between attempts while the hub does not answer. */
 export const LAN_SYNC_FAILING_INTERVAL_MS = 2000;
+/** The end-of-stream document is sent at most this often while it fails (the hub's inactivity timeout is the fallback). */
+export const LAN_SYNC_END_ATTEMPTS = 5;
 /** The request timeout (connect + answer). */
 export const LAN_SYNC_TIMEOUT_MS = 2000;
 /** A colour channel of any zone must move by at least this much (0..255) for a new document. */
@@ -171,6 +176,10 @@ export class LanColorSender {
   #sentAt = -Infinity;
   /** The hub was told the stream is active and has not been told it ended. */
   #hubActive = false;
+  /** Failed end-of-stream documents of this stream; the next colours start afresh. */
+  #endFailures = 0;
+  /** close(): nothing is sent again. */
+  #closing = false;
   #inFlight: Promise<void> | null = null;
   #wake: unknown = null;
   #seq = 0;
@@ -208,6 +217,7 @@ export class LanColorSender {
     const old = this.#settings;
     if (s.enabled === old.enabled && s.host === old.host && s.port === old.port && s.path === old.path) return;
     if (this.#hubActive && old.enabled) void this.#attempt(old, lanSyncDocument(++this.#seq, null));
+    this.#endFailures = 0;
     this.#settings = s;
     this.#hubActive = false;
     this.#sentZones = null;
@@ -228,12 +238,14 @@ export class LanColorSender {
       return;
     }
     if (!this.#settings.enabled) return;
+    this.#closing = false;
     this.#latest = frameZones(frame);
     this.#pump();
   }
 
   /** The service stops: tell the hub the stream ended, waiting at most `timeoutMs` for it; no further documents. */
   async close(timeoutMs = 1000): Promise<void> {
+    this.#closing = true;
     this.push(null);
     const pending = this.#drain();
     let timer: unknown = null;
@@ -264,13 +276,15 @@ export class LanColorSender {
   #pump(): void {
     if (this.#inFlight || !this.#settings.enabled) return;
     const zones = this.#latest;
+    const since = this.#now() - this.#sentAt;
     if (zones === null) {
-      if (this.#hubActive) this.#send(null);
+      if (!this.#hubActive) return;
+      // The first one goes out at once, whatever came before; one that failed waits like any other attempt.
+      if (this.#endFailures > 0 && since < LAN_SYNC_FAILING_INTERVAL_MS) this.#schedule(LAN_SYNC_FAILING_INTERVAL_MS - since);
+      else this.#send(null);
       return;
     }
-    const now = this.#now();
     const minGap = this.#failing ? LAN_SYNC_FAILING_INTERVAL_MS : lanSyncMinInterval(this.#settings);
-    const since = now - this.#sentAt;
     const changed = !this.#hubActive || zonesDelta(zones, this.#sentZones) >= LAN_SYNC_CHANGE_DELTA;
     if (!changed && since < LAN_SYNC_HEARTBEAT_MS) {
       this.#schedule(LAN_SYNC_HEARTBEAT_MS - since);
@@ -288,30 +302,42 @@ export class LanColorSender {
     this.#sentAt = this.#now();
     this.#sentZones = zones;
     this.#hubActive = zones !== null;
-    const done = this.#attempt(this.#settings, lanSyncDocument(++this.#seq, zones));
-    this.#inFlight = done.finally(() => {
+    if (zones !== null) this.#endFailures = 0;
+    const target = this.#settings;
+    const done = this.#attempt(target, lanSyncDocument(++this.#seq, zones));
+    this.#inFlight = done.then((ok) => {
       this.#inFlight = null;
+      if (!ok && target === this.#settings) this.#notDelivered(zones);
       this.#pump();
     });
   }
 
-  /** One POST; logs the first failure of a streak and its end. Never rejects. */
-  async #attempt(target: LanSyncSettings, body: string): Promise<void> {
-    this.#sent++;
+  /** The hub did not take the document (or its answer got lost): it is due again, see #pump. */
+  #notDelivered(zones: ColorZones | null): void {
+    this.#sentZones = null;
+    if (zones !== null) return;
+    this.#endFailures++;
+    this.#hubActive = !this.#closing && this.#endFailures < LAN_SYNC_END_ATTEMPTS;
+  }
+
+  /** One POST: true when the hub took it. Logs the first failure of a streak and its end. Never rejects. */
+  async #attempt(target: LanSyncSettings, body: string): Promise<boolean> {
+    const first = ++this.#sent === 1;
+    let problem: string;
+    let status = 0;
     try {
-      const status = await this.#post(target.host, target.port, target.path, body, LAN_SYNC_TIMEOUT_MS);
-      if (target !== this.#settings) return;
-      if (this.#failing) this.#log.info(`LAN colour sync: ${describeLanTarget(target)} answers again (HTTP ${status})`);
-      else if (this.#sent === 1 || status >= 400) this.#log.info(`LAN colour sync: ${describeLanTarget(target)} answered HTTP ${status}`);
-      this.#failing = false;
+      status = await this.#post(target.host, target.port, target.path, body, LAN_SYNC_TIMEOUT_MS);
+      problem = status >= 400 ? `answered HTTP ${status}` : '';
     } catch (e) {
-      if (target !== this.#settings) return;
-      if (!this.#failing) {
-        this.#log.warn(
-          `LAN colour sync: ${describeLanTarget(target)} not reachable (${e instanceof Error ? e.message : String(e)}); retrying every ${LAN_SYNC_FAILING_INTERVAL_MS / 1000} s`,
-        );
-      }
-      this.#failing = true;
+      problem = `not reachable (${e instanceof Error ? e.message : String(e)})`;
     }
+    const ok = problem === '';
+    if (target !== this.#settings) return ok;
+    const name = describeLanTarget(target);
+    if (ok && this.#failing) this.#log.info(`LAN colour sync: ${name} answers again (HTTP ${status})`);
+    else if (ok && first) this.#log.info(`LAN colour sync: ${name} answered HTTP ${status}`);
+    else if (!ok && !this.#failing) this.#log.warn(`LAN colour sync: ${name} ${problem}; retrying every ${LAN_SYNC_FAILING_INTERVAL_MS / 1000} s`);
+    this.#failing = !ok;
+    return ok;
   }
 }

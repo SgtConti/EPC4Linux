@@ -9,7 +9,8 @@
 // never the git identity. SOURCE_DATE_EPOCH dates the changelog entry.
 //
 // 1. stage       build/app + the production dependency closure of usb, koffi and ws from node_modules
-//                (other-platform prebuilds and sources pruned) + package.json with those dependencies
+//                (other-platform prebuilds and sources pruned) + package.json with those dependencies; the usb
+//                addon must be the one without the exit crash (scripts/patch-usb-addon.mjs)
 // 2. electron    electron-v<ver>-linux-x64.zip made from node_modules/electron/dist (packager's
 //                electronZipDir; the packager would otherwise download it)
 // 3. packager    @electron/packager linux/x64, app name evnia-precision-center, asar with every *.node
@@ -33,6 +34,7 @@ import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { packager } from '@electron/packager';
 import { describeFuses, fuseState, PACKAGED_FUSES, readFuseWire, setFuses } from './lib/fuses.ts';
+import { USB_ADDON_VERSION, usbAddonState } from './patch-usb-addon.mjs';
 
 const portDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const APP_NAME = 'evnia-precision-center';
@@ -197,6 +199,10 @@ async function stage() {
       filter: (src) => !PRUNE.some((rule) => rule(posix(relative(nodeModules, src)))),
     });
   }
+  const addon = usbAddonState(join(stageDir, 'node_modules', 'usb'));
+  if (addon !== 'patched') {
+    throw new Error(`the usb addon is ${addon}, not the corrected ${USB_ADDON_VERSION} one: the app would crash at every exit. Run "node scripts/patch-usb-addon.mjs"; for another usb version see docs/port/MAINTAINING.md "Updating usb"`);
+  }
   log(`staged ${relative(portDir, stageDir)} with ${[...closure.keys()].join(', ')}`);
   return { stageDir, version: appPkg.version };
 }
@@ -260,7 +266,7 @@ async function hardenFuses(executable) {
   await writeFile(executable, binary);
   await chmod(executable, mode & 0o7777);
   const wire = readFuseWire(await readFile(executable));
-  for (const [name, on] of Object.entries(PACKAGED_FUSES)) {
+  for (const [name, on] of /** @type {Array<[keyof typeof PACKAGED_FUSES, boolean]>} */ (Object.entries(PACKAGED_FUSES))) {
     if (fuseState(wire, name) !== on) throw new Error(`fuse ${name} is not ${on ? 'on' : 'off'} in ${executable}`);
   }
   log(`fuses: ${describeFuses(wire)}`);

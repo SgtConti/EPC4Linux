@@ -116,7 +116,7 @@ const fail = (msg) => {
 };
 
 // Electron's fs treats app.asar as a directory; the scan reads the package's files as they are on disk.
-process.noAsar = true;
+/** @type {any} */ (process).noAsar = true;
 const files = execFileSync('dpkg', ['-L', PKG], { encoding: 'utf8' }).split('\n').filter((p) => p.startsWith(`${APP_DIR}/`));
 const shipped = new Set(files.map((p) => basename(p)));
 const depends = dependsNames();
@@ -151,12 +151,12 @@ console.log(`${elfs} ELF files; direct NEEDED libraries and their packages:`);
 for (const [soname, pkg] of [...providers].sort()) console.log(`  ${soname.padEnd(26)} ${pkg}`);
 
 // The native addons, loaded like the app loads them (asar support back on).
-process.noAsar = false;
+/** @type {any} */ (process).noAsar = false;
 const require = createRequire(`${APP_DIR}/resources/app.asar/main.cjs`);
-for (const [name, probe] of [
+for (const [name, probe] of /** @type {Array<[string, (m: any) => string]>} */ ([
   ['usb', (m) => `getDeviceList() -> ${m.getDeviceList().length} devices (none in a container)`],
   ['koffi', (m) => `load("libc.so.6").getpid() = ${m.load('libc.so.6').func('int getpid()')()}`],
-]) {
+])) {
   try {
     const m = require(name);
     let detail;

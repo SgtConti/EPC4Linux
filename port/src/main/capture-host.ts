@@ -93,6 +93,12 @@ interface AudioLevelSource {
 
 type FrameCallback = (f: CaptureFrame) => void;
 
+/** The callbacks of one startVideo call. */
+interface VideoSink {
+  frame: FrameCallback;
+  ended: (() => void) | undefined;
+}
+
 /** What the backend asked of the video half (mock-probe.ts shows it to the e2e walkthrough). */
 export interface CaptureVideoStats {
   /** startVideo calls since construction (each one a new session: a portal dialog on Wayland). */
@@ -105,7 +111,7 @@ export interface CaptureVideoStats {
 
 export class ElectronCaptureHost implements CaptureHost {
   readonly #o: CaptureHostOptions;
-  readonly #video = new CaptureSlot<FrameCallback>();
+  readonly #video = new CaptureSlot<VideoSink>();
   readonly #audio: AudioLevelSource;
   /** Wayland: the screen the user granted in this run. */
   readonly #grant = new ScreenGrant();
@@ -141,8 +147,8 @@ export class ElectronCaptureHost implements CaptureHost {
     ipcMain.on(INTERNAL_CHANNELS.captureStatus, this.#status);
   }
 
-  startVideo(intervalMs: number, onFrame: FrameCallback): Promise<boolean> {
-    const session = this.#video.begin(onFrame);
+  startVideo(intervalMs: number, onFrame: FrameCallback, onEnded?: () => void): Promise<boolean> {
+    const session = this.#video.begin({ frame: onFrame, ended: onEnded });
     this.#starts++;
     this.#interval = { session, ms: clampFrameInterval(intervalMs) };
     const timeoutMs = this.#o.videoStartTimeoutMs ?? VIDEO_START_TIMEOUT_MS;
@@ -259,7 +265,7 @@ export class ElectronCaptureHost implements CaptureHost {
     }
     const recorder = this.#recorder!;
     const ms = this.#wantedMs(session, intervalMs);
-    const ok = await recorder.start(session, ms, (f) => this.#video.sink(session)?.(f));
+    const ok = await recorder.start(session, ms, (f) => this.#video.sink(session)?.frame(f));
     if (!this.#video.isCurrent(session)) {
       if (recorder.running === session) recorder.stop();
       return false;
@@ -278,7 +284,7 @@ export class ElectronCaptureHost implements CaptureHost {
   async #startScreenshots(session: number, intervalMs: number): Promise<boolean> {
     const shots = this.#screenshots!;
     const ms = this.#wantedMs(session, intervalMs);
-    const ok = await shots.start(session, ms, (f) => this.#video.sink(session)?.(f));
+    const ok = await shots.start(session, ms, (f) => this.#video.sink(session)?.frame(f));
     if (!this.#video.isCurrent(session)) {
       if (shots.running === session) shots.stop();
       return false;
@@ -314,7 +320,7 @@ export class ElectronCaptureHost implements CaptureHost {
     const bytes: unknown = p.data;
     if (!(bytes instanceof Uint8Array || bytes instanceof Uint8ClampedArray) || bytes.length !== p.width * p.height * 4) return;
     const data = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    sink({ width: p.width, height: p.height, data, timestamp: p.timestamp });
+    sink.frame({ width: p.width, height: p.height, data, timestamp: p.timestamp });
   };
 
   readonly #status = (e: IpcMainEvent, sessionId: unknown, kind: unknown, detail: unknown): void => {
@@ -327,11 +333,21 @@ export class ElectronCaptureHost implements CaptureHost {
     } else if (k === 'video-retuned') this.#o.log.info(msg);
     else this.#o.log.warn(msg);
     if (k === 'video-ended') {
+      const sink = this.#video.sink(sessionId);
       this.#grant.ended();
-      this.#video.release(sessionId);
-      this.#destroyWindow();
+      this.stopVideo();
+      this.#ended(sink);
     }
   };
+
+  /** Tells the backend that its capture ended by itself (CaptureHost.startVideo onEnded). */
+  #ended(sink: VideoSink | null): void {
+    try {
+      sink?.ended?.();
+    } catch (e) {
+      this.#o.log.warn('Capture: the ended callback failed', e);
+    }
+  }
 
   /** Whether the portal can be asked for a screen (true when that cannot be determined). */
   async #screenCastPortal(): Promise<boolean> {
@@ -465,7 +481,10 @@ export class ElectronCaptureHost implements CaptureHost {
     win.webContents.on('render-process-gone', (_e, details) => {
       if (this.#win !== win) return;
       log.warn('Capture page process gone; follow-video stopped', details.reason);
+      const session = this.#video.current;
+      const sink = session === null ? null : this.#video.sink(session);
       this.stopVideo();
+      this.#ended(sink);
     });
     try {
       await win.loadFile(paths.captureHtml);

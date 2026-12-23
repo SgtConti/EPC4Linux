@@ -198,6 +198,8 @@ export class EneDevice {
   #burstFailureWarned = false;
   /** See lostAfterBurstFailure. */
   #lostAfterBurstFailure = false;
+  /** See lostInBurst. */
+  #lostInBurst = false;
   readonly #mutex = new Mutex();
   #pending = 0;
   #closed = false;
@@ -332,6 +334,16 @@ export class EneDevice {
    */
   get lostAfterBurstFailure(): boolean {
     return this.#lostAfterBurstFailure;
+  }
+
+  /**
+   * The operation that found the device gone was a frame burst, with no failed burst before it. That alone does not
+   * blame the burst: during Follow video nearly every write is one, so whatever takes the monitor's USB away (standby,
+   * a KVM switch, a hub reset) is found by a burst too. The owner compares the monitor's hub (AmbiglowService
+   * #judgeLoss).
+   */
+  get lostInBurst(): boolean {
+    return this.#lostInBurst;
   }
 
   /**
@@ -563,7 +575,8 @@ export class EneDevice {
       await this.#write([{ ...burst, paced: true }]);
       this.#burstFailures = 0;
     } catch (e) {
-      if (!(e instanceof UsbError && e.code === 'no-device')) this.#burstFailed(e);
+      if (e instanceof UsbError && e.code === 'no-device') this.#lostInBurst = this.#burstFailures === 0;
+      else this.#burstFailed(e);
       throw e;
     }
   }

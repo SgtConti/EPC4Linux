@@ -7,7 +7,7 @@ import { TARGET_INVOCATION_MSG } from '../../../src/backend/theme/store.ts';
 import { sha1Prefix10 } from '../../../src/backend/theme/names.ts';
 import type { ForegroundAppHost } from '../../../src/backend/theme/app-binding.ts';
 import type { HostServices } from '../../../src/backend/types.ts';
-import { FIXTURE_DEFAULT_PCENTER, FakeParticipant, USER_DATA_THEME, fakeMonitors, harness, readConfig, type Harness } from './helpers.ts';
+import { FIXTURE_DEFAULT_PCENTER, FakeParticipant, fakeMonitors, harness, readConfig, type Harness } from './helpers.ts';
 
 const USER_THEME = { Name: 'User', IsDefault: true, SelProfileName: 'Default', ProfileNames: ['Default'], CycleProfileNames: ['Default'], BindAppInfos: [] };
 

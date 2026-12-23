@@ -181,8 +181,12 @@ export interface CaptureFrame {
 }
 
 export interface CaptureHost {
-  /** Start delivering frames at roughly `intervalMs`; resolves false if capture is unavailable/denied. */
-  startVideo(intervalMs: number, onFrame: (f: CaptureFrame) => void): Promise<boolean>;
+  /**
+   * Start delivering frames at roughly `intervalMs`; resolves false if capture is unavailable/denied. `onEnded` is
+   * called once when a capture that ran ends without a stopVideo() or a newer start: sharing was ended from the
+   * desktop, the captured screen went away, the capture page crashed. Nothing is captured then until the next start.
+   */
+  startVideo(intervalMs: number, onFrame: (f: CaptureFrame) => void, onEnded?: () => void): Promise<boolean>;
   stopVideo(): void;
   /** Start delivering an audio level 0..255 every ~40 ms (follow-audio, 09 §8). */
   startAudio(onLevel: (level: number, spectrum?: Float32Array) => void): Promise<boolean>;

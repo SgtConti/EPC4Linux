@@ -40,16 +40,16 @@ From the repository root (`REPO_DIR` as in BUILDING.md section 4):
 ```sh
 docker run --rm -v "$REPO_DIR:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:mac'
-# -> port/dist/evnia-precision-center-offline-1.13.0-mac.10-arm64.zip   (about 145 MB)
-# -> port/dist/evnia-precision-center-offline-1.13.0-mac.10-x64.zip     (about 147 MB)
+# -> port/dist/evnia-precision-center-offline-1.13.0-mac.12-arm64.zip   (about 145 MB)
+# -> port/dist/evnia-precision-center-offline-1.13.0-mac.12-x64.zip     (about 147 MB)
 ```
 
 - This step needs the network **once per architecture**, so it has no `--network none`. It downloads two things, both checked before use:
-  - Electron's macOS build (`electron-v44.4.5-darwin-<arch>.zip`, about 115 MB), against the SHA-256 that the `electron` npm package lists in `checksums.json`.
+  - Electron's macOS build (`electron-v44.13.3-darwin-<arch>.zip`, about 115 MB), against the SHA-256 that the `electron` npm package lists in `checksums.json`.
   - koffi's macOS binary (`@koromix/koffi-darwin-<arch>`), from the URL in `package-lock.json` and only with its integrity hash there.
 
   Both are cached in `port/node_modules/.cache/evnia-darwin/`.
-- The version is the port's, with `mac` for `linux`: `1.13.0-linux.10` builds `1.13.0-mac.10`.
+- The version is the port's, with `mac` for `linux`: `1.13.0-linux.12` builds `1.13.0-mac.12`.
 - `npm run dist:deb`, `dist:win` and `dist:mac` all package the same `build/app`, so one `npm run build` serves all three.
 
 Without Docker, on a host with Node 22.18 or newer: `npm run dist:mac` in `port/`. Options of `scripts/package-mac.mjs`:

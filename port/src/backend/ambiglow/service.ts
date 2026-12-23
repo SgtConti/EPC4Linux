@@ -33,7 +33,7 @@ import { error, succ } from '../core/envelope.ts';
 import { Mutex } from '../core/events.ts';
 import { realClock, type DdcClock } from '../ddc/channel.ts';
 import { UsbError } from '../usb/errors.ts';
-import { isSameEnumeration } from '../usb/ids.ts';
+import { isSameEnumeration, usbParentHubId } from '../usb/ids.ts';
 import { LibusbBackend } from '../usb/libusb-backend.ts';
 import { INVOCATION_FAILED, NOTIFY_EFFECT, effectNotification } from '../monitor/display.ts';
 import { DisplayEffectInfo, rgb, type RGB } from '../monitor/model/effect.ts';
@@ -92,6 +92,11 @@ export const DYNAMIC_LIGHTING_UNAVAILABLE = -1;
 
 /** How long a lost ENE may take to come back before the display is told it is gone (01 §9 USBChange window). */
 export const ENE_LOST_GRACE_MS = 2000;
+/**
+ * The frame burst is switched off for the run when the ENE alone dropped off the bus during a burst twice within this
+ * time. Once is no proof: an ENE also drops off alone around a monitor wake, whatever is written to it (2026-12-22).
+ */
+export const ENE_BURST_LOSS_WINDOW_MS = 5 * 60_000;
 /**
  * An ENE that comes back after being away (monitor standby) gets its effect again this long after the return
  * (deviation 20): the ParameterSet sent at the return can come while the monitor is still starting up, and then the
@@ -225,6 +230,12 @@ export class AmbiglowServiceImpl implements AmbiglowService {
    * setting or the environment, so that the re-opened ENE is not reset again. Ticking the setting on again clears it.
    */
   #frameBurstTripped = false;
+  /** The hub the held ENE is plugged into (part of the monitor), as it was enumerated when the ENE was opened. */
+  #eneHub: UsbDeviceInfo | null = null;
+  /** The last loss, until the ENE is found again (#judgeLoss). */
+  #loss: { eneId: string; hub: UsbDeviceInfo | null; inBurst: boolean } | null = null;
+  /** The ENE alone went away during a burst, at most ENE_BURST_LOSS_WINDOW_MS ago. */
+  #burstLossTimer: unknown = null;
   readonly #timers: EffectTimers;
   readonly #clock: DdcClock;
   readonly #lifecycle = new Mutex();
@@ -345,6 +356,7 @@ export class AmbiglowServiceImpl implements AmbiglowService {
     // The hub is told the stream ended (it may restore its lights); at most a second's wait.
     await this.#lan.close();
     this.#cancelLostTimer();
+    this.#clearBurstLoss();
     this.#cancelSettle();
     this.#clearAway();
     this.#cancelDdcRetry();
@@ -402,6 +414,7 @@ export class AmbiglowServiceImpl implements AmbiglowService {
     if (enabled === this.#frameBurstSetting) return;
     this.#frameBurstSetting = enabled;
     if (enabled) this.#frameBurstTripped = false;
+    this.#clearBurstLoss();
     const on = this.#frameBurstOn();
     this.#log.info(
       this.#frameBurstForced
@@ -871,6 +884,8 @@ export class AmbiglowServiceImpl implements AmbiglowService {
       if (!info) return '';
       const key = enumerationKey(info);
       if (this.#rejected.has(key) || this.#mismatched.has(mismatchKey(display, key))) return '';
+      const hub = await this.#hubOf(usb, info);
+      this.#judgeLoss(info, hub);
       try {
         this.#ene = await EneDevice.open(usb, info, {
           log: this.#log.child('ene'),
@@ -883,6 +898,7 @@ export class AmbiglowServiceImpl implements AmbiglowService {
         // #ene): the new device takes the setting as it stands now. Idempotent (EneDevice.setFrameBurst).
         this.#ene.setFrameBurst(this.#frameBurstOn());
         this.#eneOwner = display.key;
+        this.#eneHub = hub;
         this.#accessWarned.delete(key);
       } catch (e) {
         if (e instanceof EneError) {
@@ -912,6 +928,53 @@ export class AmbiglowServiceImpl implements AmbiglowService {
     return model;
   }
 
+  /** The hub `ene` is plugged into, or null when it is not listed. */
+  async #hubOf(usb: UsbBackend, ene: UsbDeviceInfo): Promise<UsbDeviceInfo | null> {
+    const id = usbParentHubId(ene.id);
+    if (id === null) return null;
+    try {
+      return (await usb.list((d) => d.id === id))[0] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A lost ENE is back: did it drop off the bus alone, or did the monitor's hub go with it? With the hub, the cause is
+   * the monitor or the cable, not what was written to the ENE. Alone during a frame burst, the burst may have reset
+   * it: the second time within ENE_BURST_LOSS_WINDOW_MS switches the burst off for the run.
+   */
+  #judgeLoss(ene: UsbDeviceInfo, hub: UsbDeviceInfo | null): void {
+    const loss = this.#loss;
+    this.#loss = null;
+    if (!loss || loss.eneId !== ene.id || !loss.hub || !hub) return;
+    if (!isSameEnumeration(loss.hub, hub)) {
+      this.#log.info(`ENE ${ene.id} is back; the monitor's USB hub ${hub.id} had gone away with it (monitor, cable or USB port, not the LED uploads)`);
+      return;
+    }
+    this.#log.info(`ENE ${ene.id} is back; it had gone away alone${loss.inBurst ? ', during a frame burst' : ''}`);
+    if (!loss.inBurst || this.#frameBurstTripped) return;
+    if (this.#burstLossTimer === null) {
+      this.#burstLossTimer = this.#timers.setTimeout(() => (this.#burstLossTimer = null), ENE_BURST_LOSS_WINDOW_MS);
+      return;
+    }
+    this.#clearBurstLoss();
+    this.#tripFrameBurst(`ENE ${ene.id} reset during a frame burst twice within ${ENE_BURST_LOSS_WINDOW_MS / 60_000} minutes`);
+  }
+
+  #clearBurstLoss(): void {
+    if (this.#burstLossTimer !== null) this.#timers.clearTimeout(this.#burstLossTimer);
+    this.#burstLossTimer = null;
+  }
+
+  #tripFrameBurst(why: string): void {
+    this.#frameBurstTripped = true;
+    this.#log.warn(
+      `${why}; the burst stays off until "${ENE_FRAME_BURST_SETTING}" is ticked again ` +
+        `(or the app restarts${this.#frameBurstForced ? `, with ${ENE_FRAME_BURST_ENV}=1 still set` : ''}): Follow video frames use the six paced writes`,
+    );
+  }
+
   /** Forget probe results of enumerations that are gone (a re-plug is a new enumeration, probed afresh). */
   #pruneProbeState(present: readonly UsbDeviceInfo[]): void {
     const keys = new Set(present.map(enumerationKey));
@@ -936,13 +999,8 @@ export class AmbiglowServiceImpl implements AmbiglowService {
   /** EneDeviceOptions.onLost: the handle died; re-check after the USB-change window (the ENE may come back). */
   #handleLost(device: EneDevice): void {
     if (device !== this.#ene || !this.#started) return;
-    if (device.lostAfterBurstFailure && !this.#frameBurstTripped) {
-      this.#frameBurstTripped = true;
-      this.#log.warn(
-        `ENE ${device.info.id} reset after a failed frame burst; the burst stays off until "${ENE_FRAME_BURST_SETTING}" is ticked again ` +
-          `(or the app restarts${this.#frameBurstForced ? `, with ${ENE_FRAME_BURST_ENV}=1 still set` : ''}): Follow video frames use the six paced writes`,
-      );
-    }
+    if (device.lostAfterBurstFailure && !this.#frameBurstTripped) this.#tripFrameBurst(`ENE ${device.info.id} reset after a failed frame burst`);
+    this.#loss = { eneId: device.info.id, hub: this.#eneHub, inBurst: device.lostInBurst };
     this.#lostEpoch++;
     this.#markAway();
     if (this.#lostTimer === null) {

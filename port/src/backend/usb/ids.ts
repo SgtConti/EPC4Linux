@@ -37,6 +37,12 @@ export function usbSysfsName(busNumber: number, portNumbers: readonly number[] |
   return portNumbers.length === 0 ? `usb${busNumber}` : `${busNumber}-${portNumbers.join('.')}`;
 }
 
+/** The id of the hub a device is plugged into ("usb:3-3.4.2" → "usb:3-3.4"), or null on a root port or without ports. */
+export function usbParentHubId(id: string): string | null {
+  const dot = id.lastIndexOf('.');
+  return dot < 0 ? null : id.slice(0, dot);
+}
+
 type Enumeration = Pick<UsbDeviceInfo, 'id' | 'busNumber' | 'deviceAddress' | 'vendorId' | 'productId'>;
 
 /**

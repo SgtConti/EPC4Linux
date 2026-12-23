@@ -5,7 +5,7 @@ This repository holds an unofficial, **offline, monitor-only Linux port** of the
 - It controls a Philips Evnia monitor: picture modes, game settings, input, audio, system settings, profiles and Ambiglow lighting.
 - It talks to the monitor over the monitor's USB-DDC bridge, DDC/CI (i2c) and the Ambiglow USB controller.
 - It targets GNOME on Wayland and X11, and also runs on Cinnamon (on Cinnamon Wayland, which has no ScreenCast portal yet, Follow video records the screen through Cinnamon's own screen recorder). It is packaged as a `.deb`.
-- The same build also makes a Windows installer, "Evnia Precision Center Offline" ([`docs/port/WINDOWS.md`](docs/port/WINDOWS.md)): the offline app with the port's additions, for Windows 10 and 11. It talks to the monitor over its USB cable only, and it has not run on Windows yet.
+- The same build also makes a Windows installer, "Evnia Precision Center Offline" ([`docs/port/WINDOWS.md`](docs/port/WINDOWS.md)): the offline app with the port's additions, for Windows 10 and 11. It talks to the monitor over its USB cable only.
 - It also makes the same app for macOS 13 and later, for Apple silicon and Intel Macs ([`docs/port/MACOS.md`](docs/port/MACOS.md)). It also talks to the monitor over its USB cable only, and it has not run on a Mac yet.
 - It was built for the Philips Evnia 34M2C8600.
 - It makes no network connection, and it has no firmware updates, accounts or peripheral support. The one exception is opt-in: Follow video can send its colours to a Hubitat hub or Home Assistant on your local network ([`hubitat/`](hubitat/README.md), [`home-assistant/`](home-assistant/README.md)), off by default.
@@ -32,12 +32,12 @@ This repository holds an unofficial, **offline, monitor-only Linux port** of the
 Quick start:
 
 1. Build the package as described in [BUILDING.md](BUILDING.md). You need Docker and the vendor's Windows installer `evnia Setup 1.13.0.exe`, which you download yourself from Philips.
-2. Install it with `sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.10_amd64.deb`.
+2. Install it with `sudo apt install ./port/dist/evnia-precision-center_1.13.0-linux.12_amd64.deb`.
 3. Read the [user guide](docs/port/USER-GUIDE.md).
 
-For Windows, build `port/dist/evnia-precision-center-offline-1.13.0-win.10-setup.exe` with `npm run dist:win` instead ([BUILDING.md section 12](BUILDING.md#12-the-windows-installer)) and run it on the Windows computer.
+For Windows, build `port/dist/evnia-precision-center-offline-1.13.0-win.12-setup.exe` with `npm run dist:win` instead ([BUILDING.md section 12](BUILDING.md#12-the-windows-installer)) and run it on the Windows computer.
 
-For a Mac, build `port/dist/evnia-precision-center-offline-1.13.0-mac.10-arm64.zip` (Apple silicon) or `-x64.zip` (Intel) with `npm run dist:mac` ([BUILDING.md section 13](BUILDING.md#13-the-macos-app)), unpack it on the Mac and drag the app into Applications.
+For a Mac, build `port/dist/evnia-precision-center-offline-1.13.0-mac.12-arm64.zip` (Apple silicon) or `-x64.zip` (Intel) with `npm run dist:mac` ([BUILDING.md section 13](BUILDING.md#13-the-macos-app)), unpack it on the Mac and drag the app into Applications.
 
 ## Legal notice
 

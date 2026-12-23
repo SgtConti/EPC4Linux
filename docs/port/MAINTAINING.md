@@ -73,7 +73,8 @@ docker run --rm --init --network none -v "$REPO_DIR:/repo" -w /repo/port evnia-p
 |---|---|
 | `npm run import-ui` | Extract and patch the vendor renderer from `app.asar` into `build/vendor-ui/`, plus `build/vendor-data/` and `build/vendor-assets/` (impl-vendor-ui) |
 | `npm run build` | esbuild → `build/app/` (`main.cjs` with the backend, `preload.cjs`, `capture-preload.cjs`, `capture/`, `vendor-ui/`, `resources/`) |
-| `npm run typecheck` | `tsc -p tsconfig.json` |
+| `npm run typecheck` | `tsc` over the TypeScript sources and tests, then over the `.mjs` scripts (`tsconfig.scripts.json`) |
+| `npm run lint` | `oxlint` (`.oxlintrc.json`): likely mistakes only, no style rules |
 | `npm test` | Unit + contract tests |
 | `npm run test:e2e` | Electron e2e; wrap it in `xvfb-run -a -s "-screen 0 1920x1080x24"` |
 | `npm run dist:deb` | `.deb` into `dist/` (needs a prior `build`) |
@@ -120,7 +121,7 @@ Each area has one implementation note. Read it before you change the area. Its "
 
 | Layer | Location | Command (in the container) | Covers | Needs, duration |
 |---|---|---|---|---|
-| Typecheck | whole project | `npx tsc -p tsconfig.json` | every `src/` and `test/` file | Nothing |
+| Typecheck, lint | whole project | `npm run typecheck && npm run lint` | every `src/`, `test/` and `scripts/` file | Nothing |
 | Unit | `test/unit/<module>/` (87 files) | `node --test "test/unit/**/*.test.ts"`, or one module: `node --test "test/unit/ddc/*.test.ts"` | each module against fakes: virtual clocks, `FakeUsbBackend`, fake i2c syscalls, the simulated monitor and ENE, fake `parec`/`xprop`/`gdbus` on `PATH` | Nothing. A few suites need `build/vendor-data` or the installer's `app.asar` and skip without them. |
 | Contract (golden transcript) | `test/contract/` | `node --test "test/contract/**/*.test.ts"` | The **production** composition (`createDefaultBackend` with the simulated 34M2C8600 and the user's fixtures) through the real dispatcher: the 20 golden steps byte-exact, the 03 §5 page flows, persistence, theme-switch writes, ENE present/absent, hotplug, the VCP 0x04 resets, restart, the `serve.ts` smoke test | `build/vendor-data` (`npm run import-ui`); skipped without it. About 30 s, because the driver's real sleeps run (1 s per SmartImage change, 5 s per reset). |
 | E2E | `test/e2e/` | `npm run import-ui && npm run build && xvfb-run -a -s "-screen 0 1920x1080x24" npm run test:e2e` | `app.test.ts`: shell contract, kill-switch probe, zero non-local requests, Home card (placeholder UI and real vendor UI). `capture.test.ts`: X11 capture, its sequencing, the in-place retune (`setVideoInterval`) and frame-driven sampling (a frame every 300 ms at Low, the lag of a screen change). `walkthrough.test.ts`: the real vendor UI page by page, in two runs (ENE and first run; no ENE with the migrated Windows data), 17 tests and 86 steps each, checking the simulated hardware through `mock-probe.ts` | An X display (Xvfb). 51 tests in about 4.6 minutes. Artifacts (screenshots, `rpc.log`, `main.log`, `network.json`) go to `test/e2e/artifacts/` (git-ignored). |
@@ -135,7 +136,7 @@ Each area has one implementation note. Read it before you change the area. Its "
 
 | Change | Run |
 |---|---|
-| any | typecheck, unit + contract |
+| any | typecheck, lint, unit + contract (also run by GitHub Actions on every push and pull request, without the vendor UI: `.github/workflows/ci.yml`) |
 | backend behaviour the renderer sees | + e2e (the walkthrough) |
 | `src/main`, `src/preload`, `src/capture`, `scripts/ui-patches.mjs` | + e2e, ideally three consecutive runs (earlier flakes are listed in impl-walkthrough §7) |
 | packaging, udev, dependencies, Electron | + `test/install/run.sh` |
@@ -146,7 +147,6 @@ Each area has one implementation note. Read it before you change the area. Its "
 - `--disable-dev-shm-usage` is required under Docker's 64 MB `/dev/shm`. Without it, full-window screenshots crash the GPU process.
 - The walkthrough never sleeps on real idle time. The mock probe simulates it.
 - The file dialogs are stubbed in main during the walkthrough.
-- `launch-check.mjs KNOWN_EXIT_CRASH` accepts exactly the known exit SIGTRAP and nothing else (see [Known defects](#known-defects)).
 
 ### Test data and privacy
 
@@ -302,7 +302,7 @@ Run everything: typecheck, unit + contract, three consecutive e2e runs, the inst
 - **Dependencies are pinned** (`package.json`). Change them deliberately, re-run `npm ci` in the container, and review `package-lock.json`.
 - **Shared libraries.** `package-deb.mjs` reads every shipped ELF file's `NEEDED` sonames with `readelf`. It fails the build if a soname is neither shipped nor covered by `Depends` (the `SONAME_PACKAGES` map), or if the `libc6` bound is below the highest `GLIBC_` symbol version. Update `packaging/deb/control.in` and the map, then run the install test: it re-checks the closure with `dpkg -S` in clean images.
 - **Fuses.** `scripts/lib/fuses.ts` writes and reads the v1 fuse wire itself (`@electron/fuses` is not a dependency). It refuses an unknown wire layout, so a new Electron with a changed layout fails the build loudly. `packaging.test.ts` reads the fuses of the real Electron binary.
-- **The `usb` addon** must stay unpacked (`asar.unpackDir`), and it needs `libudev.so.1`. The **exit crash** (see [Known defects](#known-defects)) is tied to `usb` in the browser process. Re-check it after an upgrade: `launch-check.mjs` fails on any exit failure other than the known one.
+- **The `usb` addon** must stay unpacked (`asar.unpackDir`), and it needs `libudev.so.1`. <a id="updating-usb"></a>**Updating usb:** the Linux binary of 2.18.0 is corrected by one byte after the install (`scripts/patch-usb-addon.mjs`; without it every exit ends in SIGTRAP, impl-electron-shell "Packaging"), and `package-deb.mjs` refuses any other binary. For a new version, first load it alone in a minimal Electron app and quit: with exit code 0, remove the script, its `postinstall` step and the check. `launch-check.mjs` fails on any unclean exit. Version 3 is a rewrite with another API (no `getDeviceList`), so `usb/libusb-backend.ts` has to change for it.
 - **Chromium switches and the kill-switch.** Re-run the e2e: it asserts zero non-local requests and the logged block of the probe.
 
 ## Reverse-engineering toolchain (`tools/`)
@@ -356,7 +356,7 @@ Each of these is tested. A change that breaks one needs a decision recorded in A
 
 1. Bump `package.json` `version` (`1.13.0-linux.<n+1>`) and regenerate the lock file in the container.
 2. Update the man page date and version (`.TH`), and anything user-visible in `README.Debian` and `USER-GUIDE.md`.
-3. In the container: `npx tsc -p tsconfig.json`, `npm test`, `npm run import-ui && npm run build`, three consecutive e2e runs.
+3. In the container: `npm run typecheck`, `npm run lint`, `npm test`, `npm run import-ui && npm run build`, three consecutive e2e runs.
    Then `python3 tools/sanitize-public.py --check` (with the private map; `--public-only` without it) must exit 0 ([Test data and privacy](#test-data-and-privacy)).
 4. On the host: `port/test/install/run.sh`. It builds the package, runs lintian, and runs the Debian 13 and Ubuntu 24.04 install checks.
 5. Set `DEBEMAIL` and `SOURCE_DATE_EPOCH` for a reproducible changelog date and a real maintainer field.
@@ -370,7 +370,6 @@ Collected from every `impl-*.md` and the results of the packaging, security-fix 
 
 | Defect | Details | Suggested fix |
 |---|---|---|
-| **Every app exit ends in SIGTRAP**, after all exit steps ran. It causes a core dump where systemd-coredump is active. No data is lost. | Loading `usb` 2.18.0 in Electron 44's browser process is enough to trigger it (a 15-line app reproduces it). The install test reports it as XFAIL (impl-electron-shell "Packaging", known issue). | Host `usb` in an Electron `utilityProcess`, or fix the addon's environment-teardown hook. Then remove `KNOWN_EXIT_CRASH`. |
 | **A fully unplugged monitor stays "connected" for up to about 7 s** | `MonitorManagerImpl.#usbReconcile` (`src/backend/monitor/manager.ts`) handles only displays that discovery still finds. A monitor whose DRM connector and VIA bridge both vanished keeps its dead `via-usb` transport, and `Device_DetectionUSB` still lists it, until the renderer's `Device_DetectionDisplay` (2 s debounce + 5 s settle) removes it. Setters in that window fail (impl-integration §8). | Mark displays that are absent from a successful USB-change discovery, and whose connector is disconnected, as disconnected in `#usbReconcile`. |
 | One warning per render for an app-bound theme whose app has no icon | `local:` refusals are logged at warn level. `Comm_GenAppIcon` answers `""`, and the renderer then requests `local:///` on every render (impl-walkthrough §9). | Log the empty path at debug level in `src/main/local-protocol.ts`. |
 | The ENE "hub enumerated only at SuperSpeed" diagnostic is missing | 20-monitor-io §6 asks for one log line when `2109:0211` is present without `2109:2211`/`0cf2:a201`. It is not implemented. The user guide covers the case manually. | Add it to the ambiglow service's reconcile. |
@@ -389,18 +388,13 @@ Deliberate differences from the Windows app that a user can see or that change w
 
 ### Not yet verified on the physical monitor
 
-The port has run only against the simulated 34M2C8600 and in containers. On the user's machine, these need confirming (checklist: 20-monitor-io §7; impl-electron-shell "Test coverage gaps"):
+The port has been in daily use on one real 34M2C8600 (Debian 13, Cinnamon on Wayland) since autumn 2026. That confirms USB-DDC discovery, pairing and timings, reconnecting after standby, the ENE controller's host control and LED groups, and Follow video on all speeds, with the single 138-byte frame write too. These still need confirming (checklist: 20-monitor-io §7; impl-electron-shell "Test coverage gaps"):
 
-- **USB-DDC and i2c-dev on real hardware**:
-  - discovery and pairing;
-  - the vendor timings;
-  - failover;
+- **i2c-dev on real hardware:**
   - the `ddcci` `EBUSY` path;
   - whether the i2c (DP-AUX) path answers the TPV `E2 A0` codes and the capability read, which even Windows only ever sent over USB.
-- **ENE Ambiglow controller**:
-  - everything beyond the logged identity: the `0x0023` host-control semantics, the 14/18/14 LED groups, auto-increment across segments, no commit after frames;
+- **ENE Ambiglow controller:**
   - whether 10 ms pacing is needed (09 open question 4);
-  - the achievable frame rate (about 14-15 fps with 6 paced writes, which Follow video High reaches; the single 138-byte frame write is an opt-in experiment, the "Fast LED upload (experimental)" checkbox or `EVNIA_ENE_FRAME_BURST=1`);
   - its HID interface (09 Q1).
   - (impl-usb-ene §4)
 - **Monitor firmware behaviour:**
@@ -420,7 +414,7 @@ The port has run only against the simulated 34M2C8600 and in containers. On the 
 - **Wayland:**
   - No foreground window → app-bound themes are inert (XWayland windows are not tracked either).
   - The ScreenCast dialog appears once per app run. Persisting across runs (`persist_mode: 2`) is not reachable, because Electron exposes neither the persist mode nor the restore token.
-  - A capture the user ends from GNOME's indicator is not reported to the backend (`CaptureHost` has no callback), so the LEDs keep the last frame until Follow video is selected again.
+  - After the user ends the sharing from GNOME's indicator, the LEDs keep the last frame until Follow video is selected again or the app wakes from idle (`CaptureHost.startVideo` `onEnded`; LAN lights are released at once).
   - The toast cannot be positioned.
 - **Tray:** needs a StatusNotifier host. Without one, closing quits and `--openAsHidden` shows the window.
 - **One display at a time**, as in the vendor:

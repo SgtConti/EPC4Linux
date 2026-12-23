@@ -60,7 +60,7 @@ The app reaches the monitor in two ways. It prefers the first one.
 Download or build the package (see [Building from source](#building-from-source)), then install it with `apt`, which also installs the libraries it needs:
 
 ```sh
-sudo apt install ./evnia-precision-center_1.13.0-linux.10_amd64.deb
+sudo apt install ./evnia-precision-center_1.13.0-linux.12_amd64.deb
 ```
 
 - Keep the `./`. Without it, apt looks for a package of that name in the archive.
@@ -249,7 +249,7 @@ Below *Fast LED upload*, Follow video has a row **Send colours to Hubitat / Home
   - When Follow video stops (another effect, Ambiglow off, idle lights-off, the app quitting), the hub is told, so it can restore its lights.
 - The choice is kept in `~/.config/evnia/config.json` as `"linuxLanSync": {"enabled": true, "host": "192.168.1.20", "port": 8123, "path": "/api/webhook/…"}`. For Hubitat, the path is `"/"` and the port 39501. The Windows app ignores that entry.
 - The row appears only with the USB Ambiglow controller and with Follow video selected.
-- If the hub does not answer, the backend log says `LAN colour sync: … not reachable` once, and the app retries every 2 seconds.
+- If the hub does not answer, the backend log says `LAN colour sync: … not reachable` once, and the app retries every 2 seconds. `answered HTTP 404` (or another number from 400) means that something answers at that address, but not the webhook or driver: check the address.
 
 #### Switching the effect from the command line (mpv)
 
@@ -526,13 +526,13 @@ Then start the app normally, without `EVNIA_ENE_FRAME_BURST` in its environment:
 - After you use the monitor's OSD buttons, press **Sync** in the monitor sidebar to read the monitor again.
 - After a monitor power cycle, give the app a few seconds: it notices the USB and display changes, reconnects and reads the monitor again.
 
+### The window keeps loading after the start
+
+The window talks to the app's own backend over a connection on `127.0.0.1`. A firewall that judges each connection by its program (Portmaster, OpenSnitch) can drop that connection. Since 1.13.0-linux.12 the window gives up after 5 seconds and tries again, and the log (`~/.config/evnia/logs/`) says "the connection to the backend did not open within 5000 ms". Before, it took more than two minutes. If the line keeps coming back, allow local connections for Evnia Precision Center in the firewall.
+
 ### The app crashes when it exits
 
-Every exit currently ends with a crash signal (SIGTRAP) **after** the app has saved everything and stopped its backend.
-
-- Where `systemd-coredump` is active, `coredumpctl list` shows one entry per exit.
-- No data is lost.
-- The cause is the USB library inside Electron's main process. See [MAINTAINING](MAINTAINING.md#known-defects).
+Up to 1.13.0-linux.10, every exit ended with a crash signal (SIGTRAP) after the app had saved everything, and `coredumpctl list` shows one entry per exit. No data was lost. It is fixed in 1.13.0-linux.11 (a defect of the USB library, see [MAINTAINING](MAINTAINING.md#upgrading-electron-or-the-native-dependencies)); a newer entry is a different problem.
 
 ### The app does not start: sandbox errors
 
@@ -613,7 +613,7 @@ docker run --rm --network none -v "$PWD:/repo" -v "$HOME/Downloads:/installer:ro
   node scripts/extract-installer.mjs --installer "/installer/evnia Setup 1.13.0.exe"
 docker run --rm --network none -v "$PWD:/repo" -w /repo/port evnia-port-dev \
   bash -c 'npm run import-ui && npm run build && npm run dist:deb'
-# → port/dist/evnia-precision-center_1.13.0-linux.10_amd64.deb
+# → port/dist/evnia-precision-center_1.13.0-linux.12_amd64.deb
 ```
 
 These commands are for Linux and WSL2. Git Bash on Windows needs `export MSYS_NO_PATHCONV=1` and Windows paths for the volumes: `-v "$(pwd -W):/repo"` and `-v "$(cygpath -w "$HOME/Downloads"):/installer:ro"`. An installed 1.13.0 folder copied from Windows works instead of the installer. [BUILDING.md](../../BUILDING.md) explains both.

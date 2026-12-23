@@ -13,7 +13,7 @@
 //      with `CSP: sandbox`), and a local .html file opened in a browser sends `file://` (Chromium) or
 //      `null`. Non-browser clients send no Origin at all. The Electron renderer loaded with loadFile
 //      sends `Origin: file://`; only its sandboxed/data: frames send `null` (probed with Electron 44,
-//      impl-hub-rpc.md §4), so main can pass `allowedOrigins: ['file://']` to close the `null` path;
+//      impl-hub-rpc.md §4), so the app allows `file://` alone (index.ts APP_RENDERER_ORIGINS);
 //   4. the Host header must name the loopback endpoint (127.0.0.1:<port> or localhost:<port>). With
 //      the Origin check this defeats DNS rebinding (20-online-sweep-tail.md summary, §10.7); it does
 //      not stop a page that addresses 127.0.0.1 directly, which is again left to the token.

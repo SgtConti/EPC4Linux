@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { serialize } from '../../../src/backend/core/json.ts';
 import { EneMode } from '../../../src/backend/ambiglow/ene-registers.ts';
 import { parameterSetWrites, toEneParameterSet } from '../../../src/backend/ambiglow/ene-params.ts';
-import { ENE_LOST_GRACE_MS, ENE_SETTLE_REAPPLY_MS, createAmbiglowService } from '../../../src/backend/ambiglow/service.ts';
+import { ENE_BURST_LOSS_WINDOW_MS, ENE_LOST_GRACE_MS, ENE_SETTLE_REAPPLY_MS, createAmbiglowService } from '../../../src/backend/ambiglow/service.ts';
 import { FOLLOW_VIDEO_CADENCES, FOLLOW_VIDEO_PAUSED_CAPTURE_MS } from '../../../src/backend/ambiglow/follow-video.ts';
 import { EventBus } from '../../../src/backend/core/events.ts';
 import type { CoreServices } from '../../../src/backend/index.ts';
@@ -1244,6 +1244,66 @@ test('an ENE unplugged while its bursts succeed is not counted as a burst reset:
     assert.equal(r.service.ene?.lost, false);
     assert.equal(r.service.ene!.frameBurst, true);
     assert.deepEqual(r.service.eneFrameBurst, { setting: true, forcedByEnv: false, enabled: true });
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test('an ENE lost during a burst: the burst is switched off only when the ENE alone went away, twice; not when the monitor\'s hub went with it', async () => {
+  const { log, lines } = captureLogger('backend');
+  const r = await rig({ log, load: false, service: { eneFrameBurst: true } });
+  try {
+    const usb = r.t.bundle.usb;
+    const hubSpec = { vendorId: 0x2109, productId: 0x2817, busNumber: 3, portNumbers: [2], deviceClass: 9, handler: r.mock! };
+    let hub = usb.attach({ ...hubSpec, deviceAddress: 50 });
+    assert.equal(await r.display.connect(), true);
+    await r.display.ready();
+    await r.service.settled();
+    await flush();
+    let ene = r.eneInfo!;
+    let address = 60;
+    let level = 1;
+    const frame = async () => {
+      r.capture.frame(rgbaFrame(() => [level, level, level], level++));
+      r.timers.advance(100);
+      await flush();
+    };
+    /** The bus drops the ENE (with its hub), a burst finds out, and it comes back at a new address. */
+    const lose = async (withHub: boolean) => {
+      await frame();
+      usb.detach(ene);
+      if (withHub) usb.detach(hub);
+      await frame();
+      assert.equal(r.service.ene?.lost, true);
+      assert.equal(r.service.ene?.lostInBurst, true);
+      if (withHub) hub = usb.attach({ ...hubSpec, deviceAddress: address++ });
+      ene = usb.attach(r.mock!.spec({ busNumber: 3, portNumbers: [2, 1], deviceAddress: address++ }));
+      r.display.setEneDevice(ene);
+      r.timers.advance(ENE_LOST_GRACE_MS);
+      await r.service.settled();
+      await flush();
+      assert.equal(r.service.ene?.lost, false);
+    };
+
+    await lose(true);
+    await lose(true);
+    await lose(true);
+    assert.equal(r.service.ene!.frameBurst, true, 'the monitor went away, not the ENE');
+    assert.equal(lines.filter((l) => l.text.includes('had gone away with it')).length, 3);
+
+    await lose(false);
+    assert.equal(r.service.ene!.frameBurst, true, 'once is no proof (a monitor wake does it too)');
+    r.timers.advance(ENE_BURST_LOSS_WINDOW_MS);
+    await flush();
+    await lose(false);
+    assert.equal(r.service.ene!.frameBurst, true, 'the first one is long ago');
+    await lose(false);
+    assert.equal(r.service.ene!.frameBurst, false);
+    assert.deepEqual(r.service.eneFrameBurst, { setting: true, forcedByEnv: false, enabled: false });
+    assert.equal(lines.filter((l) => l.level === 'warn' && l.text.includes('reset during a frame burst twice within 5 minutes')).length, 1);
+    const count = r.mock!.frameWriteCount;
+    await frame();
+    assert.equal(r.mock!.frameWriteCount - count, 6, 'the six paced writes');
   } finally {
     await r.cleanup();
   }

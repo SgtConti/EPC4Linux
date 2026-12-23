@@ -225,7 +225,50 @@ test('identity over any channel (Interface8 GetMonitorInfo + GetSN)', async () =
   });
 });
 
-test('echo mismatch is logged, not rejected (vendor parity); bad arguments reject before I/O', async () => {
+/** A transport whose reads answer the request `lag` writes back, as a monitor does that is still waking up. */
+class StaleTransport extends ScriptedTransport {
+  /** Reads that still answer the previous request. */
+  stale = 0;
+  #previous: Uint8Array = Uint8Array.from([0x6e, 0x80, 0xbe]);
+
+  override async write(message: Uint8Array): Promise<void> {
+    if (this.stale === 0) this.#previous = this.monitor.reply(32);
+    await super.write(message);
+    if (this.stale === 0) this.#previous = this.monitor.reply(32);
+  }
+
+  override async read(length: number): Promise<Uint8Array> {
+    const fresh = await super.read(length);
+    if (this.stale === 0) return fresh;
+    this.stale--;
+    return this.#previous.slice(0, length);
+  }
+}
+
+test('a reply to an earlier request is not taken for the answer: the read is tried again', async () => {
+  const monitor = new SimulatedMonitor(MOCK_34M2C8600);
+  const t = new StaleTransport('via-usb', 'via:stale', monitor);
+  const ch = new DdcChannelImpl([t], { timings: NO_DELAY_TIMINGS });
+  assert.equal((await ch.getVcp(0x10)).value, 0x64); // the probe and this read echo their codes
+  t.stale = 2;
+  assert.equal((await ch.getVcp(0x12)).value, 0x32, 'the third attempt has the contrast, not the luminance');
+  t.stale = 3;
+  await assert.rejects(ch.getVcp(0x10), (e: unknown) => e instanceof DdcError && e.code === 'invalid-reply' && /echoes 0x12 for request 0x10/.test(e.message));
+  assert.equal((await ch.getVcp(0x10)).value, 0x64);
+});
+
+test('a stale reply on one path fails over to the other', async () => {
+  const monitor = new SimulatedMonitor(MOCK_34M2C8600);
+  const via = new StaleTransport('via-usb', 'via:stale2', monitor);
+  const i2c = new ScriptedTransport('i2c-dev', 'i2c:stale2', monitor);
+  const ch = new DdcChannelImpl([via, i2c], { timings: NO_DELAY_TIMINGS });
+  await ch.getVcp(0x10);
+  via.stale = 3;
+  assert.equal((await ch.getVcp(0x12)).value, 0x32);
+  assert.equal(ch.activeTransport, i2c);
+});
+
+test('a monitor that never echoes the code stays readable, with a warning (vendor parity); bad arguments reject before I/O', async () => {
   const warnings: string[] = [];
   const log: Logger = { debug() {}, info() {}, warn: (m: unknown) => warnings.push(String(m)), error() {}, child: () => log };
   const fixed: DdcTransport = {
@@ -241,6 +284,11 @@ test('echo mismatch is logged, not rejected (vendor parity); bad arguments rejec
   const v = await ch.getVcp(0x10);
   assert.equal(v.value, 0x32);
   assert.ok(warnings.some((w) => w.includes('echoes 0x12 for request 0x10')));
+  let reads = 0;
+  const read = fixed.read.bind(fixed);
+  fixed.read = (n) => (reads++, read(n));
+  assert.equal((await ch.getVcp(0x10)).value, 0x32);
+  assert.equal(reads, 1, 'known not to echo: no more retries');
   await assert.rejects(ch.getVcp(0x100), (e: unknown) => e instanceof DdcError && e.code === 'argument');
   await assert.rejects(ch.setVcp(0x10, 70000), (e: unknown) => e instanceof DdcError && e.code === 'argument');
 });

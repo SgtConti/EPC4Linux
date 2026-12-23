@@ -66,7 +66,7 @@ if (args.help) {
   process.exit(0);
 }
 const archs = args.arch === 'all' ? [...MAC_ARCHS] : [args.arch];
-for (const a of archs) if (!MAC_ARCHS.includes(a)) throw new Error(`--arch must be arm64, x64 or all, not ${JSON.stringify(a)}`);
+for (const a of archs) if (!MAC_ARCHS.some((known) => known === a)) throw new Error(`--arch must be arm64, x64 or all, not ${JSON.stringify(a)}`);
 
 const appDir = resolve(portDir, args.app ?? 'build/app');
 const outDir = resolve(portDir, args.out ?? 'dist');
@@ -223,7 +223,7 @@ async function hardenFuses(appPath) {
   await writeFile(framework, binary);
   const written = await readFile(framework);
   const wire = readFuseWire(written);
-  for (const [name, on] of Object.entries(PACKAGED_FUSES)) {
+  for (const [name, on] of /** @type {Array<[keyof typeof PACKAGED_FUSES, boolean]>} */ (Object.entries(PACKAGED_FUSES))) {
     if (fuseState(wire, name) !== on) throw new Error(`fuse ${name} is not ${on ? 'on' : 'off'} in ${framework}`);
   }
   const bad = verifyCodeHashes(written).filter((s) => s.signed && s.badPages > 0);

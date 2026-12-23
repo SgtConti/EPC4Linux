@@ -1,18 +1,21 @@
 {
   "name": "evnia-precision-center-linux",
   "productName": "Evnia Precision Center",
-  "version": "1.13.0-linux.10",
+  "version": "1.13.0-linux.12",
   "private": true,
   "description": "Offline Linux port of Philips Evnia Precision Center (monitor features only)",
   "license": "MIT",
   "type": "module",
   "main": "build/app/main.cjs",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
-    "postinstall": "install-electron",
+    "postinstall": "install-electron && node scripts/patch-usb-addon.mjs",
     "import-ui": "node scripts/import-vendor-ui.mjs",
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.scripts.json",
+    "lint": "oxlint --deny-warnings",
     "test": "node --test --test-reporter=spec \"test/unit/**/*.test.ts\" \"test/contract/**/*.test.ts\"",
     "start": "npm run build && electron . --no-sandbox",
     "start:mock": "npm run build && EVNIA_MOCK_MONITOR=34M2C8600 electron . --no-sandbox",
@@ -25,16 +28,17 @@
   "dependencies": {
     "koffi": "3.3.1",
     "usb": "2.18.0",
-    "ws": "8.21.3"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@electron/asar": "^4.0.0",
-    "@electron/packager": "20.3.0",
+    "@electron/packager": "20.3.1",
     "@microsoft/signalr": "7.0.14",
     "@types/node": "^24.0.0",
     "@types/ws": "8.18.1",
-    "electron": "44.4.5",
+    "electron": "44.13.3",
     "esbuild": "0.28.2",
+    "oxlint": "1.99.0",
     "playwright-core": "1.63.0",
     "typescript": "5.9.3"
   }

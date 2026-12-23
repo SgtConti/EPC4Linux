@@ -57,6 +57,7 @@ See "Integration status" at the end.
 | `port/src/main/lan-sync.ts` | `LanSyncController`: the LAN colour sync setting in `config.json` (`linuxLanSync`). It validates the address, follows the store, opens the egress guard's one LAN exception and forwards every change to the backend (see "IPC", "Persisted settings") |
 | `port/src/main/ambiglow-remote.ts` | `AmbiglowRemote`: the port's `--ambiglow=<effect\|on\|off\|restore>` switch. A second launch hands it over through `second-instance` without showing the window; a first launch with it starts hidden. Commands run in order once a display with an ENE is loaded, through `AmbiglowServiceImpl.setRemoteEffect` (Effect_Change/Effect_Enable plus `NotifyUIDisplayEffectChange` for the page). `restore` returns to the state before the first set of the run, unless the effect changed in between |
 | `port/src/preload/api.ts`, `index.ts` | `window.ipc`, `window.store`, `window.nodeApi`, `window.__EVNIA__` (`hubToken`, `platform`, `experimental`), `window.noop`, `window.__electronLog`. `api.ts` builds them over an injected `ipcRenderer`; `index.ts` exposes them |
+| `port/src/preload/connect-limit.ts` | Runs in the page (`contextBridge.executeInMainWorld`): a WebSocket to the hub that is still connecting after 5 s closes itself, so that the vendor's client tries again (2 s later) instead of waiting over 2 minutes for a connection a firewall dropped |
 | `port/src/capture/{capture.html,page.ts,preload.ts,protocol.ts}` | Hidden follow-video capture page and its bridge |
 | `port/scripts/build.mjs` | esbuild → `build/app` |
 | `port/scripts/package-deb.mjs`, `port/scripts/lib/fuses.ts`, `port/packaging/deb/*` | `@electron/packager` → `.deb`, with the Electron fuses, the shared-library check, user docs (README.Debian, man page) and md5sums |
@@ -180,7 +181,7 @@ The host calls `backend.hotplug('usb')` when a `USBChange` is sent and `backend.
 
 ### Capture host (`CaptureHost`)
 
-**`startVideo(intervalMs, onFrame)`**
+**`startVideo(intervalMs, onFrame, onEnded?)`**
 - Resolves `true` once frames flow. It never throws. It resolves `false` in these cases:
   - capture is denied, no source exists, or the page fails;
   - a `stopVideo()` or a newer `startVideo()` was issued while it was still pending;
@@ -218,6 +219,7 @@ The host calls `backend.hotplug('usb')` when a `USBChange` is sent and `backend.
   - The latest start wins. Earlier pending starts resolve `false`, and their callbacks never receive a frame.
 - The page (`src/capture/page.ts`) applies the same rule to its own awaits. A stream that opens after its start was superseded is stopped at once.
 - `stopVideo()` destroys the capture window. That ends every stream, the PipeWire session and GNOME's sharing indicator.
+- `onEnded` is called once when a running capture ends without a stop or a newer start: the page's `video-ended` (sharing ended from the desktop's indicator, the captured screen gone) or a crash of the capture page. FollowVideo then counts as failed: no uploads, the LAN hub hears the end of the stream, and it starts again when it is selected again or at the next wake from idle. It is not restarted at once, which on Wayland would be a new portal dialog. Cinnamon's recorder and screenshot sources restart themselves and never report an end.
 
 **`setVideoInterval(intervalMs)`** (optional `CaptureHost` member, appended for the Follow video speed tiers, impl-ambiglow §4.2; FollowVideo also uses it to slow a kept session to 1000 ms while its uploads are paused): the current session changes its frame interval **in place**. There is no new session, so no ScreenCast dialog on Wayland.
 - The host clamps the interval like a start and remembers it for the current session. A start still in flight sends the latest interval with its page command. Otherwise the host runs the page command `window.evniaCapture.setVideoInterval({session, intervalMs})` (`src/capture/protocol.ts SetVideoIntervalCommand`) and logs `Screen capture interval <ms> ms (same session)`.
@@ -481,7 +483,7 @@ A missing vendor-ui/data/assets directory is a warning, not an error.
 `node scripts/package-deb.mjs [--app build/app] [--out dist] [--allow-missing-ui]` (`npm run dist:deb`) runs in the dev container and needs no network. It takes about 1 minute.
 
 1. **Stage:** `build/app` plus the production closure of `usb`, `koffi`, `ws`: `@types/w3c-web-usb`, `node-addon-api`, `node-gyp-build`, `@koromix/koffi-linux-x64`. Other-platform prebuilds and the C/C++ sources of usb and koffi are pruned (musl builds too).
-2. **Electron zip:** `electron-v44.4.5-linux-x64.zip` built from `node_modules/electron/dist` with Python's `zipfile`, which keeps the modes. This is the packager's `electronZipDir`, so there is no download.
+2. **Electron zip:** `electron-v44.13.3-linux-x64.zip` built from `node_modules/electron/dist` with Python's `zipfile`, which keeps the modes. This is the packager's `electronZipDir`, so there is no download.
 3. **Packager:** `@electron/packager`, linux/x64, name and executable `evnia-precision-center`, `asar: {unpack:'*.node', unpackDir:'{node_modules/koffi,node_modules/@koromix,node_modules/usb}'}`, prune, junk, derefSymlinks.
    - **Fuses** (`hardenFuses`, `scripts/lib/fuses.ts`; 20-online-sweep-tail §12 "fuse checks"). In the packaged executable, `RunAsNode`, `EnableNodeOptionsEnvironmentVariable` and `EnableNodeCliInspectArguments` are written to `0`, then read back. With Electron's defaults, `ELECTRON_RUN_AS_NODE=1 evnia-precision-center -e …`, `NODE_OPTIONS=--require …` or `--inspect` turned the installed app into a general Node runtime running under its identity.
      - `@electron/fuses` is not a dependency. The helper writes the v1 fuse wire (sentinel `dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX`, version 1, length, one `'0'`/`'1'` byte per fuse), and refuses anything else: no sentinel, several sentinels, another version, a removed fuse.
@@ -595,12 +597,10 @@ A missing vendor-ui/data/assets directory is a warning, not an error.
 
 Screenshots of the installed package on Home: `port/test/install/artifacts/<distribution>/launch-{default,suid-sandbox}/home.png` (git-ignored).
 
-**Known issue found by the install test (outside the packaging, reported as XFAIL):** the app never exits cleanly. After the exit steps have run ("Exit" logged, backend stopped), every exit ends in **SIGTRAP**: `SIGTERM`, `SIGINT`, `app.quit()` and `app.exit(0)` alike, so tray Exit, closing the window without a tray host, and logout. The crash is not in the port's code.
-- Loading `usb` 2.18.0 in Electron 44's browser process is enough. A 15-line Electron app with just `require('usb')` crashes the same way on `app.exit`/`app.quit`, and exits with 0 without it. `ELECTRON_RUN_AS_NODE` and plain Node exit cleanly with it.
-- `process.reallyExit(0)` avoids the crash but skips Chromium's orderly shutdown.
-- Main loads `usb` even in mock mode: `LibusbBackend.onChange` for `USBChange` starts the libusb hotplug thread.
-- Consequences: a core dump per exit where systemd-coredump is active, and a crash report where a crash handler collects them. No data is lost: the steps before `app.exit` completed.
-- **Suggested fix (main / USB owners):** host `usb` outside the browser process (an Electron `utilityProcess`), or fix the addon's environment-teardown hook. `launch-check.mjs KNOWN_EXIT_CRASH` accepts only exactly this signature (SIGTRAP after "Exit"); any other exit failure fails. Remove the entry once it is fixed.
+**The exit crash of `usb` 2.18.0 (fixed in 1.13.0-linux.11).** Up to linux.10 every exit ended in **SIGTRAP** after the exit steps had run ("Exit" logged, backend stopped), and the install test reported it as XFAIL. Loading `usb` in Electron's browser process was enough; `ELECTRON_RUN_AS_NODE` and plain Node exited cleanly.
+- **Cause:** the addon's `ModuleData` destructor deletes its `HotPlugManager` through the base class, which has no virtual destructor. The 16-byte object is therefore freed with `operator delete(p, 8)`. glibc ignores the size; Electron's allocator (PartitionAlloc) checks it and stops the process.
+- **Fix:** `scripts/patch-usb-addon.mjs`, run by `npm ci`/`npm install` after `install-electron`, changes that one constant from 8 to 16 in the Linux x64 binary. It touches only the exact binary of 2.18.0 (SHA-256 before and after), and `package-deb.mjs` refuses to build a package around any other one.
+- The macOS and Windows binaries are not changed: the crash was only seen on Linux.
 
 ## Tests
 
@@ -917,7 +917,6 @@ The integration items the other modules' notes addressed to Electron main:
 
 **For other owners**
 - **User documentation** (binding decision, impl-integration §5): *Profile → Reset* and *Settings → Factory reset* also reset the monitor. They send VCP 0x04 = 1, like the Windows app. This is now documented in `packaging/deb/README.Debian` (installed as `/usr/share/doc/evnia-precision-center/README.Debian.gz`), in the man page `evnia-precision-center(1)` and in the package description (see "Packaging").
-- **Main / USB owners: exit crash** (see "Packaging", known issue). Every exit ends in SIGTRAP because `usb` 2.18.0 is loaded in the browser process. The install test reports it as XFAIL.
 - **impl-theme §2 and §3.4, impl-integration §3 and §8, impl-monitor §4, impl-ambiglow §6 (idle on GNOME Wayland):** these notes still describe the main-side items above as open.
 
 ## Security review fixes

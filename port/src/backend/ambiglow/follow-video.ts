@@ -280,7 +280,10 @@ export class FollowVideoEngine {
     this.#gamma = options.gamma ?? followVideoGammaFromEnv();
   }
 
-  /** 'running' while frames are requested; 'failed' after a start the host refused (until setWanted(false)). */
+  /**
+   * 'running' while frames are requested; 'failed' after a start the host refused or a capture that ended by itself
+   * (until setWanted(false), or one new attempt with `retry`).
+   */
   get state(): State {
     return this.#state;
   }
@@ -424,12 +427,16 @@ export class FollowVideoEngine {
     this.#schedule();
     this.#log.info(`FollowVideo speed ${cadence.name}: ${describeCadence(cadence)}${this.#paused ? ` (paused: capture every ${captureMs} ms until the uploads resume)` : ''}`);
     capture
-      .startVideo(captureMs, (frame) => {
-        if (session !== this.#session) return;
-        this.#latest = frame;
-        if (!this.#paused) this.#toSink(frame);
-        this.#pump();
-      })
+      .startVideo(
+        captureMs,
+        (frame) => {
+          if (session !== this.#session || !this.#live()) return;
+          this.#latest = frame;
+          if (!this.#paused) this.#toSink(frame);
+          this.#pump();
+        },
+        () => this.#ended(session),
+      )
       .then(
         (ok) => this.#started(session, ok, null),
         (e: unknown) => this.#started(session, false, e),
@@ -443,6 +450,20 @@ export class FollowVideoEngine {
       return;
     }
     this.#log.warn(`FollowVideo: screen capture unavailable${e ? ` (${e instanceof Error ? e.message : String(e)})` : ''}; the LEDs keep the last frame`);
+    this.#fail();
+  }
+
+  /**
+   * The capture ended by itself. Not started again at once: on Wayland that is a new portal dialog, possibly right
+   * after the user ended the sharing. FollowVideo starts it when it is selected again, and at the next wake from idle.
+   */
+  #ended(session: number): void {
+    if (session !== this.#session || !this.#live()) return;
+    this.#log.warn('FollowVideo: the screen capture ended by itself; the LEDs keep the last frame until Follow video is selected again');
+    this.#fail();
+  }
+
+  #fail(): void {
     this.#clearTimers();
     this.#state = 'failed';
     this.#askedMs = null;

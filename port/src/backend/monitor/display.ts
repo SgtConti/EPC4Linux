@@ -58,6 +58,14 @@ export const INVOCATION_FAILED = 'Exception has been thrown by the target of an 
 export const CHECK_ENE_TIMEOUT_MS = 5000;
 
 /**
+ * A full read in which the monitor did not answer some of its own codes is repeated after these waits. A monitor that
+ * comes back over USB answers its support probe seconds before it answers everything (2026-12-17, 2026-12-22: input,
+ * PIP, volume and mute unreadable for 5 s after a wake), and an unread setting stays disabled in the UI until the next
+ * full read. Not more often: a firmware may never answer a code it advertises.
+ */
+export const INCOMPLETE_REREAD_MS: readonly number[] = Object.freeze([5000, 20_000]);
+
+/**
  * The NotifyUIDisplayEffectChange payload. The vendor's Tag is a ValueTuple, serialized as `Item1..3`
  * (CDevice_PHLDisplay.cs:786-792, 851-857), which the renderer cannot read (Monitor-D4qz4RBn.js:85-91 tests
  * `a.ENEEnable`). The port sends the named keys the renderer reads first, then the vendor's tuple keys with
@@ -114,6 +122,8 @@ export interface PhlDisplayOptions {
    * wires it to AmbiglowService.checkEne (services.ts).
    */
   checkEne?: (display: PhlDisplay) => Promise<string | null>;
+  /** INCOMPLETE_REREAD_MS (tests); [] = never. */
+  incompleteRereadMs?: readonly number[];
 }
 
 /** LINQ Intersect with EnumItemCompare: first list's objects and order, distinct by Value. */
@@ -141,7 +151,6 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
   readonly #notifier: Notifier;
   readonly #host: HostServices;
   readonly #capCache: CapabilityCache;
-  readonly #dict: DeviceDictionary;
   readonly #themes: ThemeStore | undefined;
   readonly #channelOptions: DdcChannelOptions;
   readonly #clock: DdcClock;
@@ -170,6 +179,12 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
   /** applyProfileContent/resetToFactory calls waiting for (or running after) the load. */
   #profileOps = 0;
   #closed = false;
+  readonly #rereadMs: readonly number[];
+  /** Names of the advertised codes the last full read could not read, sorted. */
+  #unread: readonly string[] = [];
+  /** Collects them while a full read runs. */
+  #reading: Set<string> | null = null;
+  #rereadTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(discovered: DiscoveredMonitor, options: PhlDisplayOptions) {
     this.#discovered = discovered;
@@ -181,7 +196,6 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
     this.#notifier = options.notifier;
     this.#host = options.host;
     this.#capCache = options.capCache;
-    this.#dict = options.dict;
     this.#themes = options.themes;
     this.#channelOptions = options.channel ?? {};
     this.#clock = options.clock ?? realClock;
@@ -189,6 +203,7 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
     this.#onEffect = options.onEffectInfoChanged;
     this.#checkEneHook = options.checkEne;
     this.#index = options.index ?? 1;
+    this.#rereadMs = options.incompleteRereadMs ?? INCOMPLETE_REREAD_MS;
     this.#ddc = new DdcChannelImpl(discovered.transports, { log: this.#log.child('ddc'), ...this.#channelOptions });
   }
 
@@ -224,6 +239,11 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
   /** Display.IsSupport: at least one transport passed its DDC/CI support probe. */
   get isSupport(): boolean {
     return this.#isSupport && !this.#closed;
+  }
+
+  /** The advertised codes the last full read could not read (INCOMPLETE_REREAD_MS repeats it). */
+  get unreadCodes(): readonly string[] {
+    return this.#unread;
   }
 
   /** The capability string in use (Display.VcpCode). */
@@ -457,6 +477,8 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
       this.#ddc = new DdcChannelImpl(discovered.transports, { log: this.#log.child('ddc'), ...this.#channelOptions });
       await old.close();
     });
+    // The monitor's USB came back again: what the last read missed is worth new attempts.
+    if (this.#loaded && this.#unread.length > 0) this.#scheduleReread(0);
   }
 
   /** Update the ENE USB device of the discovery result (the driver itself only keeps it for services). */
@@ -478,6 +500,7 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
     if (this.#closed) return;
     this.#closed = true;
     this.#connected = false;
+    this.#cancelReread();
     await this.#queue.run(() => this.#ddc.close()).catch((e) => this.#log.warn(`close: ${errorText(e)}`));
   }
 
@@ -485,6 +508,7 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
   markDisconnected(): void {
     this.#connected = false;
     this.#isSupport = false;
+    this.#cancelReread();
   }
 
   /** Display.InitDisplayVcpCode (Display.cs:202-324), Linux form of 20-monitor-io §2.3 step 5. */
@@ -538,12 +562,14 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
 
   #startLoad(): void {
     this.#loading = true;
+    this.#cancelReread();
     const generation = ++this.#loadGeneration;
     const load = this.#queue.run(async () => {
       if (!this.#connected) return;
       this.#cache = await this.#readAll();
       await this.#deviceDataCheck();
       this.#loaded = true;
+      this.#scheduleReread(0);
     });
     this.#ready = load
       .then(
@@ -553,6 +579,36 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
       .finally(() => {
         if (generation === this.#loadGeneration) this.#loading = false;
       });
+  }
+
+  #cancelReread(): void {
+    if (this.#rereadTimer !== null) clearTimeout(this.#rereadTimer);
+    this.#rereadTimer = null;
+  }
+
+  /** After an incomplete full read: the next one after INCOMPLETE_REREAD_MS[attempt] (see there). */
+  #scheduleReread(attempt: number): void {
+    this.#cancelReread();
+    const ms = this.#rereadMs[attempt];
+    if (this.#unread.length === 0 || ms === undefined || this.#closed) return;
+    const before = this.#unread;
+    this.#log.warn(`${before.length} setting(s) not readable (${before.join(', ')}); reading the monitor again in ${ms} ms`);
+    this.#rereadTimer = setTimeout(() => {
+      this.#rereadTimer = null;
+      void this.#queue.outside(async () => {
+        try {
+          await this.reload({ reread: true });
+        } catch (e) {
+          this.#log.warn(`reading the monitor again failed: ${errorText(e)}`);
+          return;
+        }
+        if (this.#closed || !this.#connected || this.#rereadTimer !== null) return;
+        if (this.#unread.length === 0) this.#log.info('every setting is readable now');
+        else if (attempt + 1 < this.#rereadMs.length) this.#scheduleReread(attempt + 1);
+        else this.#log.warn(`still not readable: ${this.#unread.join(', ')}; disabled until the next full read`);
+      });
+    }, ms);
+    this.#rereadTimer.unref?.();
   }
 
   /**
@@ -654,6 +710,7 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
       a.MaxValue = v.max;
       a.resetErrMsg();
     } catch (e) {
+      this.#reading?.add(a.VCPOpCodeName ?? String(code));
       a.setErrMsg(`${isStandardName(a.VCPOpCodeName) ? 'GetStandardValue' : 'GetTPVExternValue'} error result=${errorText(e)}`);
     }
   }
@@ -723,8 +780,19 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
 
   // ───────────────────────────── method_4: the full read ─────────────────────────────
 
-  /** CDevice_PHLDisplay.method_4 (PHL/…:296-468; 06 §7.1; 20-enum §1.4). Returns the new CacheDeviceData. */
+  /** #readEverything, noting in #unread which advertised codes the monitor did not answer. */
   async #readAll(): Promise<T_PHLDisplay_Profile> {
+    const failed = (this.#reading = new Set<string>());
+    try {
+      return await this.#readEverything();
+    } finally {
+      this.#reading = null;
+      this.#unread = [...failed].sort();
+    }
+  }
+
+  /** CDevice_PHLDisplay.method_4 (PHL/…:296-468; 06 §7.1; 20-enum §1.4). Returns the new CacheDeviceData. */
+  async #readEverything(): Promise<T_PHLDisplay_Profile> {
     const started = this.#clock.now();
     const cache = new T_PHLDisplay_Profile();
     cache.EquipmentType = EQUIPMENT_DISPLAY;
@@ -984,8 +1052,11 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
 
   // ───────────────────────────── PHL_* operations ─────────────────────────────
 
-  /** ReloadOSD (PHL/…:559-574): PHL_ReloadData. */
-  async reload(): Promise<JsonResult> {
+  /**
+   * ReloadOSD (PHL/…:559-574): PHL_ReloadData. `reread` is the port's own repeat after an incomplete read
+   * (#scheduleReread), which plans the next one itself.
+   */
+  async reload(options: { reread?: boolean } = {}): Promise<JsonResult> {
     const r = await this.#op(async () => {
       if (!this.#connected) return error(INVOCATION_FAILED);
       this.#cache = await this.#readAll();
@@ -999,6 +1070,7 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
       return succ(this.#data);
     });
     this.#effectChanged();
+    if (options.reread !== true) this.#scheduleReread(0);
     return r;
   }
 
@@ -1307,7 +1379,10 @@ export class PhlDisplay implements DisplayDevice, ProfileParticipant {
       if (needSave) await this.#save();
       return succ(this.#data);
     });
-    if (r.err_code === 0) this.#effectChanged();
+    if (r.err_code === 0) {
+      this.#effectChanged();
+      this.#scheduleReread(0);
+    }
     return r;
   }
 

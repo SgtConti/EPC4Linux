@@ -154,6 +154,12 @@ export interface TransportProbe {
 // contrast, belongs to the path (locks.ts).
 const probeResults = new WeakMap<DdcTransport, TransportProbe>();
 
+/**
+ * Whether the monitor behind a transport echoes the VCP code it answers: true after one correct echo (a wrong one is
+ * then a stale reply), false after a read whose every attempt had a wrong one (see #getVcpOn). Unset: not known yet.
+ */
+const echoSeen = new WeakMap<DdcTransport, boolean>();
+
 export interface DdcChannelOptions {
   log?: Logger;
   timings?: Partial<DdcTimings>;
@@ -381,17 +387,42 @@ export class DdcChannelImpl implements DdcChannel {
     return result;
   }
 
+  /**
+   * One VCP read. A standard reply names the code it answers: while the monitor starts up or goes to standby, it can
+   * still send the reply to an earlier request (2026-12-17: the volume read got the PIP size), so a reply for another
+   * code is an invalid one, tried again like a bad checksum. The vendor never checks the echo (07 §10 open question
+   * 1), and a firmware that never echoes the code must stay readable: over a transport that has not given one correct
+   * echo yet, a mismatch that survives the attempts is only logged and its value used, as before.
+   */
   async #getVcpOn(t: DdcTransport, payload: number[], echoCode: number | null): Promise<VcpValue> {
     const spec = { length: POLICY[t.kind].readLength.get, sleepTime: this.timings.getSleepMs, postRead: true };
-    return this.#transact(t, payload, spec, (raw) => {
-      const value = parseVcpReply(raw);
-      const echo = echoCode === null ? null : standardReplyEcho(raw);
-      if (echo && echo.code !== echoCode) {
-        // The vendor never checks the echo; mismatches are only logged (07 §10 open question 1).
-        this.#log?.warn(`VCP reply echoes 0x${hex2(echo.code)} for request 0x${hex2(echoCode ?? 0)} on ${t.id}`);
-      }
-      return value;
-    });
+    let foreign: { value: VcpValue; text: string } | null = null;
+    try {
+      return await this.#transact(t, payload, spec, (raw) => {
+        const value = parseVcpReply(raw);
+        const echo = echoCode === null ? null : standardReplyEcho(raw);
+        if (echo === null) return value;
+        if (echo.code === echoCode) {
+          echoSeen.set(t, true);
+          return value;
+        }
+        const text = `VCP reply echoes 0x${hex2(echo.code)} for request 0x${hex2(echoCode ?? 0)}`;
+        if (echoSeen.get(t) === false) {
+          this.#log?.warn(`${text} on ${t.id}`);
+          return value;
+        }
+        foreign = { value, text };
+        throw new DdcError('invalid-reply', text, t.id);
+      });
+    } catch (e) {
+      // (TypeScript does not see the assignment in the callback.) The error must be the last mismatch itself, not a
+      // bad checksum or a transfer error of a later attempt.
+      const last = foreign as { value: VcpValue; text: string } | null;
+      if (last === null || echoSeen.get(t) === true || !isDdcError(e) || !e.message.includes(last.text)) throw e;
+      echoSeen.set(t, false);
+      this.#log?.warn(`${last.text} on ${t.id} again and again; used as it is until this monitor echoes a code correctly`);
+      return last.value;
+    }
   }
 
   async #setOn(t: DdcTransport, payload: number[]): Promise<void> {

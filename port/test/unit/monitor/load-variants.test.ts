@@ -14,7 +14,7 @@ import { T_PHLDisplay_Profile } from '../../../src/backend/monitor/model/profile
 import { orderedEntries, parseJsonOrdered } from '../../../src/backend/monitor/model/json-populate.ts';
 import { getDatas } from '../../../src/backend/monitor/model/enum-items.ts';
 import { jsonKeyOrders } from '../../contract/compare.ts';
-import { type TestDisplay, defaultPcenterText, defaultProfileContent, framesSince, getFrame, loadedDisplay, setFrame, specWith } from './helpers.ts';
+import { type TestDisplay, defaultPcenterText, defaultProfileContent, framesSince, getFrame, loadedDisplay, setFrame, specWith, testDisplay } from './helpers.ts';
 
 function data(t: TestDisplay): T_PHLDisplay_Profile {
   const p = t.display.profile();
@@ -277,5 +277,71 @@ test('PIP off with 0x60 byte 1 = 0: the PIP source defaults to HDMI 2 (34), else
     assert.equal(data(noHdmi2).ModuleInput.InputSourceInfo.PIPPBPSource, 47);
   } finally {
     await noHdmi2.cleanup();
+  }
+});
+
+// ───────────────────────────── a read while the monitor is still waking up ─────────────────────────────
+
+/** Until `t.unanswered` is emptied, the monitor answers the given codes with the reply to its previous request. */
+function wakingUp(t: TestDisplay, codes: readonly number[]): Set<number> {
+  const unanswered = new Set(codes);
+  const { monitor } = t.bundle;
+  const receive = monitor.receive.bind(monitor);
+  const reply = monitor.reply.bind(monitor);
+  let previous = Uint8Array.from([0x6e, 0x80, 0xbe]);
+  let stale = false;
+  monitor.receive = (frame) => {
+    stale = frame[2] === 0x01 && frame.length === 5 && unanswered.has(frame[3]);
+    receive(frame);
+  };
+  monitor.reply = (length) => {
+    const fresh = reply(length);
+    if (stale) return previous.slice(0, length);
+    previous = fresh.slice();
+    return fresh;
+  };
+  return unanswered;
+}
+
+const settled = async (done: () => boolean): Promise<void> => {
+  for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(done(), 'settled');
+};
+
+test('settings read while the monitor wakes up are unavailable, never another setting\'s value, and are read again later', async () => {
+  const t = await testDisplay({ spec: specWith([[0x62, 40, 100]]), extra: { incompleteRereadMs: [20, 20] } });
+  try {
+    const unanswered = wakingUp(t, [0x62, 0x8d]);
+    assert.equal(await t.display.connect(), true);
+    await t.display.ready();
+    assert.deepEqual(t.display.unreadCodes, ['OP_62_AudioSpeakerVolume', 'OP_8D_AudioMute']);
+    assert.equal(data(t).ModuleAudio.OP_62_AudioSpeakerVolume.IsAvailable, false);
+    assert.equal(data(t).ModuleAudio.OP_62_AudioSpeakerVolume.Value, null, 'not the previous reply');
+    unanswered.clear();
+    await settled(() => t.display.unreadCodes.length === 0);
+    assert.equal(data(t).ModuleAudio.OP_62_AudioSpeakerVolume.IsAvailable, true);
+    assert.equal(data(t).ModuleAudio.OP_62_AudioSpeakerVolume.Value, 40);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('codes that stay unanswered: a limited number of further reads, new ones after the monitor\'s USB came back', async () => {
+  const t = await testDisplay({ spec: specWith([[0x62, 40, 100]]), extra: { incompleteRereadMs: [10, 10] } });
+  try {
+    const unanswered = wakingUp(t, [0x62]);
+    await t.display.connect();
+    await t.display.ready();
+    const reads = () => t.bundle.monitor.frames.filter((f) => f[2] === 0x01 && f[3] === 0xdc).length;
+    await settled(() => reads() === 3);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(reads(), 3, 'the load and two more');
+    assert.deepEqual(t.display.unreadCodes, ['OP_62_AudioSpeakerVolume']);
+    unanswered.clear();
+    await t.display.rebind(t.bundle.discovered, 1);
+    await settled(() => t.display.unreadCodes.length === 0);
+    assert.equal(data(t).ModuleAudio.OP_62_AudioSpeakerVolume.Value, 40);
+  } finally {
+    await t.cleanup();
   }
 });

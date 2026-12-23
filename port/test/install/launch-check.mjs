@@ -5,7 +5,7 @@
 //     criteria of test/e2e/pages.ts), at the working size, and saves a screenshot (home.png);
 //   - every viewable X11 window's WM_CLASS class equals the .desktop StartupWMClass (xwininfo, when
 //     installed);
-//   - SIGTERM quits the app with exit code 0 (KNOWN_EXIT_CRASH below is reported as a known issue) and
+//   - SIGTERM quits the app with exit code 0 and
 //     leaves no helper process behind;
 //   - the main log has no error line.
 // It attaches over the DevTools protocol (--remote-debugging-port=0; Node's own fetch and WebSocket), so
@@ -40,16 +40,7 @@ const { values: opts, positionals: appArgs } = parseArgs({
 });
 if (!opts.out) throw new Error('--out is required');
 const out = opts.out;
-/**
- * Known defect outside the packaging, reported to the main-process/USB owners: with the usb 2.18.0 addon
- * loaded in Electron 44's browser process, every exit (app.exit, app.quit, with or without a signal) ends
- * in SIGTRAP during Node's environment teardown, after the exit steps have run ("Exit" logged). A minimal
- * Electron app reproduces it with require('usb') alone. It is reported as KNOWN-ISSUE, not as a pass;
- * any other exit failure still fails.
- */
-const KNOWN_EXIT_CRASH = 'usb 2.18.0 addon in the Electron 44 browser process: SIGTRAP at exit after the exit steps (impl-electron-shell "Packaging")';
-
-const result = { ok: false, checks: {}, appArgs, errors: [], known: [] };
+const result = { ok: false, checks: {}, appArgs, errors: [] };
 const t0 = Date.now();
 const note = (msg) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)} s] ${msg}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -58,12 +49,6 @@ const record = (name, ok, detail) => {
   result.checks[name] = { ok, detail };
   note(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${text(detail)}`);
   if (!ok) result.errors.push(`${name}: ${text(detail)}`);
-};
-/** A check that failed in the documented known way: visible in the output and result.json, not fatal. */
-const recordKnown = (name, issue, detail) => {
-  result.checks[name] = { ok: true, known: issue, detail };
-  result.known.push(`${name}: ${issue}`);
-  console.log(`KNOWN-ISSUE ${name}: ${issue} -- ${text(detail)}`);
 };
 
 /** Ends an until() at once (the app is gone), where other errors are retried until the deadline. */
@@ -252,6 +237,7 @@ async function main() {
           name: m[2],
           instance: m[3],
           class: m[4],
+          viewable: false,
         }));
         for (const w of windows) w.viewable = /Map State: IsViewable/.test((await run('xwininfo', ['-id', w.id])).stdout);
         const viewable = windows.filter((w) => w.viewable);
@@ -268,12 +254,7 @@ async function main() {
     note(`app processes before exit: ${before.length}`);
     child.kill('SIGTERM');
     const ended = await Promise.race([exitP, sleep(EXIT_TIMEOUT_MS).then(() => null)]);
-    const exitStepsDone = () => {
-      const log = copyLogs().main;
-      return log !== null && /\] \[info\] \[main\/app\] Exit$/m.test(readFileSync(log, 'utf8'));
-    };
-    if (ended?.signal === 'SIGTRAP' && exitStepsDone()) recordKnown('exit-on-sigterm', KNOWN_EXIT_CRASH, ended);
-    else record('exit-on-sigterm', ended !== null && ended.code === 0, ended ?? `still running after ${EXIT_TIMEOUT_MS} ms`);
+    record('exit-on-sigterm', ended !== null && ended.code === 0, ended ?? `still running after ${EXIT_TIMEOUT_MS} ms`);
     if (!ended) child.kill('SIGKILL');
     let left = [];
     await until('helpers to exit', () => (left = appProcesses()).length === 0, 5_000).catch(() => {});
@@ -291,8 +272,7 @@ async function main() {
   }
   result.ok = Object.values(result.checks).every((c) => c.ok);
   writeFileSync(join(out, 'result.json'), `${JSON.stringify(result, null, 2)}\n`);
-  const known = result.known.length > 0 ? ` (known issues: ${result.known.length})` : '';
-  note(result.ok ? `launch check passed${known}` : `launch check FAILED: ${result.errors.join('; ')}`);
+  note(result.ok ? 'launch check passed' : `launch check FAILED: ${result.errors.join('; ')}`);
   process.exitCode = result.ok ? 0 : 1;
 }
 

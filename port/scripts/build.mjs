@@ -48,6 +48,7 @@ const vendorAssets = resolve(portDir, args['vendor-assets'] ?? 'build/vendor-ass
 const src = (p) => join(portDir, 'src', p);
 const show = (p) => relative(portDir, p) || '.';
 
+/** @type {import('esbuild').BuildOptions} */
 const common = {
   bundle: true,
   sourcemap: 'linked',
@@ -57,8 +58,10 @@ const common = {
   absWorkingDir: portDir,
 };
 
+/** @type {import('esbuild').BuildOptions} */
 const nodeBundle = { ...common, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', ...RUNTIME_EXTERNALS] };
 // Sandboxed preloads may only require('electron'); a Node builtin import fails the build here.
+/** @type {import('esbuild').BuildOptions} */
 const preloadBundle = { ...common, platform: 'browser', format: 'cjs', target: 'chrome130', external: ['electron'] };
 
 async function main() {

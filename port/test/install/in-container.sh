@@ -147,23 +147,17 @@ cmd_tools() {
 
 SUMMARY=
 FAILS=0
-KNOWN=0
 log_block() { printf '### %s\n%s\n\n' "$1" "$2" >> "$RESULTS/checks.log"; }
 pass() { echo "PASS  $1" | tee -a "$SUMMARY"; }
 fail() { echo "FAIL  $1${2:+ -- $2}" | tee -a "$SUMMARY"; FAILS=$((FAILS + 1)); }
 # check <name> <command…>: runs the command, records its output in checks.log, PASS/FAIL in summary.txt.
 check() {
-  local name=$1 out rc line
+  local name=$1 out rc
   shift
   out=$("$@" 2>&1)
   rc=$?
   log_block "$name" "$out"
   if [ $rc -eq 0 ]; then pass "$name"; else fail "$name" "$(grep -E '^(FAIL|ERROR)' <<<"$out" | head -n 3 | tr '\n' ' ')"; fi
-  # Documented defects outside the packaging (launch-check.mjs KNOWN_*): listed, not counted as failures.
-  while IFS= read -r line; do
-    echo "XFAIL   $line" | tee -a "$SUMMARY"
-    KNOWN=$((KNOWN + 1))
-  done < <(grep '^KNOWN-ISSUE ' <<<"$out" | sed 's/^KNOWN-ISSUE //; s/ -- .*//' | sort -u)
 }
 
 # dpkg's path-exclude/path-include filters (the ubuntu image drops /usr/share/man and most of /usr/share/doc).
@@ -505,9 +499,7 @@ cmd_verify() {
   check "apt-get purge" check_purge
   check "purge leaves no files except the user's config" check_leftovers
 
-  local known=""
-  [ "$KNOWN" -eq 0 ] || known=" ($KNOWN known issue(s) outside the packaging, XFAIL above)"
-  if [ "$FAILS" -eq 0 ]; then echo "RESULT: all checks passed$known" | tee -a "$SUMMARY"; else echo "RESULT: $FAILS check(s) failed$known" | tee -a "$SUMMARY"; fi
+  if [ "$FAILS" -eq 0 ]; then echo "RESULT: all checks passed" | tee -a "$SUMMARY"; else echo "RESULT: $FAILS check(s) failed" | tee -a "$SUMMARY"; fi
   [ "$FAILS" -eq 0 ]
 }
 

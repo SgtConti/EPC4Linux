@@ -7,7 +7,7 @@ import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
-import { createLogger, type LogSink, silentSink } from '../../../src/backend/core/log.ts';
+import { createLogger, type LogSink } from '../../../src/backend/core/log.ts';
 import type { CaptureFrame } from '../../../src/backend/types.ts';
 import type { CommandResult } from '../../../src/main/child-process.ts';
 import {
@@ -33,7 +33,6 @@ import {
 import { parseGVariant } from '../../../src/main/gvariant.ts';
 import { ManualTimers } from '../ambiglow/helpers.ts';
 
-const log = createLogger('test', silentSink);
 const runtimeDir = mkdtempSync(join(tmpdir(), 'evnia-rec-test-'));
 after(() => rmSync(runtimeDir, { recursive: true, force: true }));
 

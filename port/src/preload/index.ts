@@ -6,6 +6,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron';
 import { createPreloadApi } from './api.ts';
+import { HUB_CONNECT_LIMIT_MS, limitConnectTime } from './connect-limit.ts';
 
 const api = createPreloadApi(ipcRenderer);
 
@@ -15,3 +16,4 @@ contextBridge.exposeInMainWorld('nodeApi', api.nodeApi);
 contextBridge.exposeInMainWorld('noop', api.noop);
 contextBridge.exposeInMainWorld('__EVNIA__', api.evnia);
 contextBridge.exposeInMainWorld('__electronLog', api.electronLog);
+contextBridge.executeInMainWorld({ func: limitConnectTime, args: [HUB_CONNECT_LIMIT_MS] });

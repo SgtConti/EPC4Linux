@@ -43,8 +43,13 @@ No `types.ts` additions were needed.
 - **VCP parse.** The last four payload bytes are max and value, the same rule for standard and
   `E2A0` codes (hub rule, D3). `L` must be 4..30. The result code is returned in `VcpValue.resultCode`
   and is not treated as an error, like the hub.
-  - The echoed VCP code of a standard 8-byte reply is compared with the request. A mismatch is only
-    logged, because the vendor never checks it.
+  - The echoed VCP code of a standard 8-byte reply is compared with the request. A reply for another code
+    is an invalid reply: it is tried again, then the next transport is tried (`#getVcpOn`). The vendor never checks
+    it, but a monitor that wakes up or goes to standby can still send the reply to an earlier request: on
+    2026-12-17 the volume read got the PIP size, which was then shown and saved as the volume.
+  - A firmware that never echoes the code stays readable: over a transport that has not given one correct echo yet,
+    a mismatch in all attempts is logged once per read and its value used; from then on mismatches there cost no
+    retries, until a reply echoes its code correctly.
 - **TPV identity page.**
   - `imethod_8`: data starts at `r[5]`, or at `r[6]` when `r[5]==0`. Text is ASCII up to the first NUL.
   - Serial (`GetSN`): raw ASCII with NULs dropped. `""` if `N<13`. The first 14 characters if `N>=14`.

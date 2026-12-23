@@ -108,6 +108,7 @@ function rendererSpeedSlider(e: Record<string, any>, ra: (key: string) => string
     let a = e.MinBrightness;
     if (e.MaxSpeed > a && e.SpeedStep) {
       let l = 0;
+      // oxlint-disable-next-line no-unused-expressions -- the vendor's minified code, as it is
       for (; a <= e.MaxSpeed; ) speed.range.push(a), (speed.marks[a] = ra(ua[l++])), (a += e.SpeedStep);
     }
   }
@@ -147,6 +148,7 @@ function rendererBrightnessSlider(e: Record<string, any>, ra: (key: string) => s
     let a = e.MinBrightness;
     if (e.MaxBrightness > a && e.BrightnessStep) {
       let l = 0;
+      // oxlint-disable-next-line no-unused-expressions -- the vendor's minified code, as it is
       for (; a <= e.MaxBrightness; ) brightness.range.push(a), (brightness.marks[a] = ra(na[l++])), (a += e.BrightnessStep);
     }
   }

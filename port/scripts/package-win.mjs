@@ -224,7 +224,7 @@ async function hardenFuses(executable) {
   setFuses(binary, PACKAGED_FUSES);
   await writeFile(executable, binary);
   const wire = readFuseWire(await readFile(executable));
-  for (const [name, on] of Object.entries(PACKAGED_FUSES)) {
+  for (const [name, on] of /** @type {Array<[keyof typeof PACKAGED_FUSES, boolean]>} */ (Object.entries(PACKAGED_FUSES))) {
     if (fuseState(wire, name) !== on) throw new Error(`fuse ${name} is not ${on ? 'on' : 'off'} in ${executable}`);
   }
   log(`fuses: ${describeFuses(wire)}`);

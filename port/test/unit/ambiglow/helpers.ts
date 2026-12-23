@@ -113,8 +113,9 @@ export class FakeCaptureHost implements CaptureHost {
   videoGate: Promise<void> | null = null;
   #onFrame: ((f: CaptureFrame) => void) | null = null;
   #onLevel: ((level: number) => void) | null = null;
+  #onEnded: (() => void) | null = null;
 
-  async startVideo(intervalMs: number, onFrame: (f: CaptureFrame) => void): Promise<boolean> {
+  async startVideo(intervalMs: number, onFrame: (f: CaptureFrame) => void, onEnded?: () => void): Promise<boolean> {
     this.videoStarts.push(intervalMs);
     this.videoIntervalMs = intervalMs;
     const stopsBefore = this.videoStops;
@@ -122,6 +123,7 @@ export class FakeCaptureHost implements CaptureHost {
     // Like the real host: a stop issued while the start was pending makes it resolve false, without frames.
     if (this.videoStops !== stopsBefore) return false;
     this.#onFrame = this.videoResult ? onFrame : null;
+    this.#onEnded = this.videoResult ? (onEnded ?? null) : null;
     if (!this.videoResult) this.videoIntervalMs = null;
     return this.videoResult;
   }
@@ -130,6 +132,16 @@ export class FakeCaptureHost implements CaptureHost {
     this.videoStops++;
     this.videoIntervalMs = null;
     this.#onFrame = null;
+    this.#onEnded = null;
+  }
+
+  /** The capture ends by itself (sharing ended from the desktop, the capture page crashed). */
+  endVideo(): void {
+    const ended = this.#onEnded;
+    this.videoIntervalMs = null;
+    this.#onFrame = null;
+    this.#onEnded = null;
+    ended?.();
   }
 
   setVideoInterval(intervalMs: number): void {

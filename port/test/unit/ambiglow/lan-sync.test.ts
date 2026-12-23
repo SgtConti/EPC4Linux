@@ -14,6 +14,7 @@ import {
   httpPost,
   isPrivateIpv4,
   LAN_SYNC_CHANGE_DELTA,
+  LAN_SYNC_END_ATTEMPTS,
   LAN_SYNC_FAILING_INTERVAL_MS,
   LAN_SYNC_HEARTBEAT_MS,
   LAN_SYNC_HUBITAT_INTERVAL_MS,
@@ -94,7 +95,7 @@ test('frameZones: the whole screen and 20 % border bands; the document', () => {
 /** A sender over manual timers whose requests finish when the test says so. */
 function senderRig(settings: LanSyncSettings = ON) {
   const timers = new ManualTimers();
-  const posts: Array<{ host: string; port: number; path: string; doc: Record<string, unknown>; done: (ok: boolean) => void }> = [];
+  const posts: Array<{ host: string; port: number; path: string; doc: Record<string, unknown>; done: (ok: boolean | number) => void }> = [];
   const sender = new LanColorSender({
     log: silentLog,
     settings,
@@ -102,11 +103,11 @@ function senderRig(settings: LanSyncSettings = ON) {
     now: () => timers.now,
     post: (host, port, path, body) =>
       new Promise((resolve, reject) => {
-        posts.push({ host, port, path, doc: JSON.parse(body), done: (ok) => (ok ? resolve(200) : reject(new Error('ECONNREFUSED'))) });
+        posts.push({ host, port, path, doc: JSON.parse(body), done: (ok) => (ok === false ? reject(new Error('ECONNREFUSED')) : resolve(ok === true ? 200 : ok)) });
       }),
   });
   /** Finish the open request (and let the sender react). */
-  const answer = async (ok = true) => {
+  const answer = async (ok: boolean | number = true) => {
     posts.at(-1)!.done(ok);
     await flush();
   };
@@ -212,6 +213,66 @@ test('sender: an unreachable hub slows the attempts down, logged once', async ()
   assert.equal(posts.length, 2);
   await answer(true);
   assert.equal(sender.failing, false);
+});
+
+test('sender: an HTTP error is a failure; the colours it refused are sent again without a change on the screen', async () => {
+  const { timers, posts, sender, answer } = senderRig();
+  sender.push(solid(1, 2, 3));
+  await answer(500);
+  assert.equal(sender.failing, true);
+  timers.advance(LAN_SYNC_FAILING_INTERVAL_MS - 1);
+  assert.equal(posts.length, 1);
+  timers.advance(1);
+  assert.equal(posts.length, 2, 'not only at the heartbeat');
+  assert.deepEqual(posts[1].doc.color, [1, 2, 3]);
+  await answer(404);
+  assert.equal(sender.failing, true);
+  timers.advance(LAN_SYNC_FAILING_INTERVAL_MS);
+  await answer(204);
+  assert.equal(sender.failing, false);
+  timers.advance(LAN_SYNC_HEARTBEAT_MS - 1);
+  assert.equal(posts.length, 3, 'delivered: back to the heartbeat');
+});
+
+test('sender: a failed end of the stream is sent again, a limited number of times; new colours or close() end that', async () => {
+  const { timers, posts, sender, answer } = senderRig();
+  sender.push(solid(1, 2, 3));
+  await answer();
+  sender.push(null);
+  assert.equal(posts.length, 2);
+  await answer(false);
+  assert.equal(posts.length, 2, 'not at once');
+  timers.advance(LAN_SYNC_FAILING_INTERVAL_MS);
+  assert.equal(posts.length, 3);
+  assert.equal(posts[2].doc.active, false);
+  await answer();
+  timers.advance(LAN_SYNC_FAILING_INTERVAL_MS * 10);
+  assert.equal(posts.length, 3, 'delivered: done');
+
+  sender.push(solid(9, 9, 9));
+  await answer();
+  sender.push(null);
+  for (let i = 0; i < LAN_SYNC_END_ATTEMPTS + 3; i++) {
+    await answer(false);
+    timers.advance(LAN_SYNC_FAILING_INTERVAL_MS);
+  }
+  assert.equal(posts.filter((p) => p.doc.active === false).length, 1 + 1 + LAN_SYNC_END_ATTEMPTS);
+
+  sender.push(solid(5, 5, 5));
+  await answer();
+  sender.push(null);
+  await answer(false);
+  sender.push(solid(6, 6, 6));
+  timers.advance(LAN_SYNC_FAILING_INTERVAL_MS);
+  assert.deepEqual(posts.at(-1)!.doc.color, [6, 6, 6], 'the stream runs again: no end document');
+  await answer();
+
+  const closing = sender.close(1000);
+  const count = posts.length;
+  await answer(false);
+  await closing;
+  timers.advance(LAN_SYNC_FAILING_INTERVAL_MS * 3);
+  assert.equal(posts.length, count, 'the app is closing: once');
 });
 
 test('FollowVideoEngine frame sink: frames while the uploads run, null once on pause and stop', async () => {
